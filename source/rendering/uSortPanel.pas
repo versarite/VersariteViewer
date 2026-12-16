@@ -1257,7 +1257,7 @@ end;
 
 procedure TSortPanel.Redraw;
 var
-  Row, SlotIndex, Pad, IconW, TextX, TextW, Y2, TitleX: Integer;
+  Row, SlotIndex, Pad, IconW, TextX, TextW, Y2, TitleX, Avail: Integer;
   R, M, P: TRect;
   Slot: TSortSlot;
   C: LongWord;
@@ -1295,8 +1295,15 @@ begin
   else
   begin
     Line := 'Sort';
-    { Several lists (Day 27): which one; the empty one shown is new. }
-    if FFolders.Count = 0 then
+    { Several lists (Day 27): which one; the empty one shown is new. A
+      named list (Dec 15 2026): its name, and which one of how many. }
+    if FFolders.ListName(FFolders.ListIndex) <> '' then
+    begin
+      Line := FFolders.ListName(FFolders.ListIndex);
+      if FFolders.ListCount > 1 then
+        Line := Line + Format('  %d/%d', [FFolders.ListIndex + 1, FFolders.ListCount]);
+    end
+    else if FFolders.Count = 0 then
     begin
       if FFolders.ListCount > 1 then
         Line := 'New list';
@@ -1316,11 +1323,17 @@ begin
   if FHover.Part = ppTitle then
     FBitmap.FillRect(Rect(1, 0, TitleX + FBitmap.TextSize(Line).cx + Pad, FHeaderH),
       BGRA(255, 255, 255, 30), dmDrawWithTransparency);
-  { Not into the arrows or the pin. }
+  { Not into the arrows or the pin. A named list too long with its
+    "3/12": the name only (Dec 15 2026). }
   if ShowsArrows then
-    Line := FitText(FBitmap, Line, ArrowRect(-1).Left - TitleX)
+    Avail := ArrowRect(-1).Left - TitleX
   else
-    Line := FitText(FBitmap, Line, PinRect.Left - TitleX);
+    Avail := PinRect.Left - TitleX;
+  if (FMode = pmSlots) and not FFolders.Rapid
+    and (FFolders.ListName(FFolders.ListIndex) <> '')
+    and (FBitmap.TextSize(Line).cx > Avail) then
+    Line := FFolders.ListName(FFolders.ListIndex);
+  Line := FitText(FBitmap, Line, Avail);
   FBitmap.TextOut(TitleX, (FHeaderH - FBitmap.TextSize(Line).cy) div 2, Line, Dim);
   { The arrows: other lists (Day 27, testers). }
   if ShowsArrows then
@@ -1492,10 +1505,16 @@ begin
     Line := 'pin: stay open'
   else if (FHover.Part = ppTitle) and FFolders.Dynamic then
     Line := 'dynamic: a folder used goes up' + LineEnding + '(once the mouse has left)'
-      + LineEnding + 'double-click: off'
+      + LineEnding + 'double-click: off' + LineEnding + 'right-click: name, all lists, follow'
   else if FHover.Part = ppTitle then
+  begin
     Line := 'double-click: dynamic sorting' + LineEnding + '(folders used go up;'
       + LineEnding + 'pinned ones stay on top)'
+      + LineEnding + 'right-click: name, all lists, follow';
+    { A list that follows a folder (Dec 15 2026): which. }
+    if (not FFolders.Rapid) and (FFolders.ListRoot(FFolders.ListIndex) <> '') then
+      Line := 'follows ' + FFolders.ListRoot(FFolders.ListIndex) + LineEnding + Line;
+  end
   else if FHover.Part = ppListPrev then
     Line := 'the previous folder list'
   else if FHover.Part = ppListNext then

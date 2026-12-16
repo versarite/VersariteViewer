@@ -155,6 +155,7 @@ uses
   uWatchdog,
   uTypes,
   uSlotMenuWindow,
+  uListOverview,
   uExifRotate;
 
 type
@@ -192,6 +193,8 @@ type
     { The slot menu shown as MView's own window (Day 27, testers: stays
       open while moving, Move up / down repeat while held). }
     FSlotMenuWindow: TSlotMenuWindow;
+    { The folder lists at a glance (Dec 15 2026); made when first opened. }
+    FListOverview: TListOverview;
     FMoveTopItem, FMoveUpItem, FMoveDownItem: TMenuItem;
     { Rapid Selection on / off (Day 27, testers). }
     FRapidItem: TMenuItem;
@@ -357,6 +360,15 @@ type
     procedure HandleSlideShowMenuClick(Sender: TObject);
     procedure HandleFollowMenuClick(Sender: TObject);
     procedure HandleSortRenameClick(Sender: TObject);
+    { The panel header's menu (Dec 15 2026): the list shown. }
+    procedure ShowListMenu(const AScreen: TPoint);
+    procedure HandleListRenameClick(Sender: TObject);
+    procedure HandleListOverviewClick(Sender: TObject);
+    procedure HandleListFollowImageClick(Sender: TObject);
+    procedure HandleListFollowChooseClick(Sender: TObject);
+    procedure HandleListFollowStopClick(Sender: TObject);
+    procedure HandleListNewClick(Sender: TObject);
+    procedure HandleSortListsChanged(Sender: TObject);
     procedure HandleSortMakeFolderClick(Sender: TObject);
     procedure HandleSlotMenuClosed(Sender: TObject);
     procedure UpdateSortMoveItems;
@@ -618,6 +630,7 @@ begin
   FMView.OnToggleFullscreen := @HandleToggleFullscreen;
   FMView.OnSettingsRequest := @HandleSettingsRequest;
   FMView.OnSortMenu := @HandleSortMenu;
+  FMView.OnSortListsChanged := @HandleSortListsChanged;
   FMView.OnEndModes := @HandleEndModes;
   FMView.OnNamedAction := @HandleNamedAction;
   FMView.OnFormCommand := @HandleCommand;
@@ -2206,6 +2219,12 @@ begin
   if Assigned(FSlotMenuWindow) and FSlotMenuWindow.Visible then
     FSlotMenuWindow.CloseMenu;
   Folders := FMView.Config.SortFolders;
+  { The header (Dec 15 2026): the list's own menu. }
+  if ASlot = -2 then
+  begin
+    ShowListMenu(AScreen);
+    Exit;
+  end;
   if (ASlot >= Folders.Count) then
     Exit;
   if ASlot < 0 then
@@ -2575,6 +2594,139 @@ end;
 
 { The name the slot has in the list (Day 27, testers); the folder on
   disk is not renamed. }
+{ ---- The panel header's menu and the list overview (Dec 15 2026) ---- }
+
+procedure TMainForm.ShowListMenu(const AScreen: TPoint);
+var
+  Folders: TSortFolders;
+  Item: TMenuItem;
+  Dir: string;
+
+  function NewItem(const ACaption: string; AHandler: TNotifyEvent): TMenuItem;
+  begin
+    Result := TMenuItem.Create(FSortMenu);
+    Result.Caption := ACaption;
+    Result.OnClick := AHandler;
+    FSortMenu.Items.Add(Result);
+  end;
+
+begin
+  if FMView = nil then
+    Exit;
+  Folders := FMView.Config.SortFolders;
+  if FSortMenu = nil then
+    FSortMenu := TPopupMenu.Create(Self);
+  FSortMenu.Items.Clear;
+  FSortMenuSlot := -1;
+  FMoveTopItem := nil;
+  FMoveUpItem := nil;
+  FMoveDownItem := nil;
+  if Folders.Rapid then
+  begin
+    NewItem('Rapid sorting', nil).Enabled := False;
+    NewItem('All folder lists ...', @HandleListOverviewClick);
+    NewItem('-', nil);
+    NewItem('Rapid sorting off', @HandleRapidMenuClick);
+  end
+  else
+  begin
+    Item := NewItem(MenuText(Folders.ListTitle(Folders.ListIndex)), nil);
+    Item.Enabled := False;
+    NewItem('Rename this list ...', @HandleListRenameClick);
+    NewItem('All folder lists ...  (rename, reorder, move folders)', @HandleListOverviewClick);
+    NewItem('-', nil);
+    if FMView.Navigator.HasCurrentImage then
+    begin
+      Dir := ExcludeTrailingPathDelimiter(FMView.FolderOnDisk);
+      NewItem('Follow this image''s folder:  ' + MenuText(Dir), @HandleListFollowImageClick);
+    end;
+    NewItem('Follow a folder ...', @HandleListFollowChooseClick);
+    if Folders.ListRoot(Folders.ListIndex) <> '' then
+      NewItem('Stop following  (' + MenuText(Folders.ListRoot(Folders.ListIndex)) + ')',
+        @HandleListFollowStopClick);
+    NewItem('-', nil);
+    NewItem('New list', @HandleListNewClick);
+  end;
+  FMView.ShowSortPanel(True);
+  if FSlotMenuWindow = nil then
+  begin
+    FSlotMenuWindow := TSlotMenuWindow.CreateMenu(Self);
+    FSlotMenuWindow.OnClosed := @HandleSlotMenuClosed;
+  end;
+  FMenuOpen := True;
+  FSlotMenuWindow.ShowMenu(FSortMenu.Items, AScreen.X - 2, AScreen.Y - 8);
+end;
+
+procedure TMainForm.HandleListRenameClick(Sender: TObject);
+begin
+  if FMView = nil then
+    Exit;
+  FMenuOpen := True;
+  try
+    RenameSortList(FMView, FMView.Config.SortFolders.ListIndex);
+  finally
+    FMenuOpen := False;
+  end;
+end;
+
+procedure TMainForm.HandleListOverviewClick(Sender: TObject);
+begin
+  if FMView = nil then
+    Exit;
+  if FListOverview = nil then
+    FListOverview := TListOverview.CreateFor(Self, FMView);
+  FListOverview.ShowOverview;
+end;
+
+procedure TMainForm.HandleListFollowImageClick(Sender: TObject);
+begin
+  if (FMView <> nil) and FMView.Navigator.HasCurrentImage then
+    FollowSortListFolder(FMView, FMView.Config.SortFolders.ListIndex,
+      ExcludeTrailingPathDelimiter(FMView.FolderOnDisk));
+end;
+
+procedure TMainForm.HandleListFollowChooseClick(Sender: TObject);
+begin
+  if FMView = nil then
+    Exit;
+  FMenuOpen := True;
+  try
+    FollowSortListDialog(FMView, FMView.Config.SortFolders.ListIndex);
+  finally
+    FMenuOpen := False;
+  end;
+end;
+
+procedure TMainForm.HandleListFollowStopClick(Sender: TObject);
+begin
+  if FMView <> nil then
+    FollowSortListFolder(FMView, FMView.Config.SortFolders.ListIndex, '');
+end;
+
+procedure TMainForm.HandleListNewClick(Sender: TObject);
+begin
+  if FMView = nil then
+    Exit;
+  if FMView.Config.SortFolders.NewList then
+  begin
+    FMView.SortFoldersChanged;
+    FMenuOpen := True;
+    try
+      RenameSortList(FMView, FMView.Config.SortFolders.ListIndex);
+    finally
+      FMenuOpen := False;
+    end;
+  end
+  else
+    FMView.StatusNote(Format('no new list: there are %d lists already', [MaxSortLists]), 5000);
+end;
+
+procedure TMainForm.HandleSortListsChanged(Sender: TObject);
+begin
+  if Assigned(FListOverview) then
+    FListOverview.Changed;
+end;
+
 procedure TMainForm.HandleSortRenameClick(Sender: TObject);
 var
   Folders: TSortFolders;
