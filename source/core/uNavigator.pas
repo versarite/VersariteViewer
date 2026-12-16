@@ -559,7 +559,8 @@ begin
     { Resume on a given file, if it lies inside this folder's tree. }
     if ASelectFile <> '' then
     begin
-      SelectPath := FullPath(ASelectFile);
+      { An image inside a container: on the container's item (Dec 4 2026). }
+      SelectPath := ContainerFileOf(FullPath(ASelectFile));
       SelectDirectory := ExcludeTrailingPathDelimiter(ItemDirectory(SelectPath));
       if ItemExists(SelectPath) and IsInside(SelectDirectory, FRootDirectory) then
       begin
@@ -570,20 +571,23 @@ begin
   end
   else if IsContainerName(Path) and FileExists(Path) then
   begin
-    { A container (.lif) opened: its folder, on its first image (user,
-      Day 25: a one-time folder, its images among the folder's). }
+    { A container (.lif, .nd2) opened (user, Day 25; Dec 4 2026): a
+      listing of its own and the whole tree, on its first image. }
     ContainerOpened := Path;
-    TargetDirectory := ExcludeTrailingPathDelimiter(ExtractFileDir(Path));
-    FRootDirectory := ChooseRoot(TargetDirectory, FRecursive);
+    TargetDirectory := Path;
+    FRootDirectory := Path;
   end
   else
   begin
     { A file (or a path that no longer exists: then nothing is found
       and the viewer shows a message). An image inside a container:
-      the container is its folder. }
+      the container is its listing and its tree. }
     TargetFile := Path;
-    TargetDirectory := ExcludeTrailingPathDelimiter(ItemDirectory(Path));
-    FRootDirectory := ChooseRoot(TargetDirectory, FRecursive);
+    TargetDirectory := ExcludeTrailingPathDelimiter(ListedDirectory(Path));
+    if IsVirtualName(Path) then
+      FRootDirectory := TargetDirectory
+    else
+      FRootDirectory := ChooseRoot(TargetDirectory, FRecursive);
   end;
 
   if ADeferTree then
@@ -615,12 +619,8 @@ begin
     if Idx >= 0 then
       FCurrentIndex := Idx;
   end
-  else if ContainerOpened <> '' then
-  begin
-    Idx := FImages.FirstOfContainer(ContainerOpened);
-    if Idx >= 0 then
-      FCurrentIndex := Idx;
-  end;
+  else if (ContainerOpened <> '') and (FImages.Count > 0) then
+    FCurrentIndex := 0;
 
   { No dead ends: an empty start folder moves on to the next folder
     with images. With a deferred tree, SetTree does this later. }
@@ -805,7 +805,7 @@ var
   List: TDirectoryImages;
   I: Integer;
 begin
-  if not IsSupportedImageFile(AFileName) then
+  if not (IsSupportedImageFile(AFileName) or IsContainerName(AFileName)) then
     Exit;
   if not FTreeReady then
     Journal(True, AFileName, ASize, AModified);

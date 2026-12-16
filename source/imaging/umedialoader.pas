@@ -173,6 +173,10 @@ const
   { The error text of a qlPreview result when the file has no cheap
     preview: not a failure of the file. }
   NoPreviewMessage = 'No preview in this file';
+  { The error text when the file is gone (Dec 15 2026: deleted or moved
+    by another program, e.g. the file manager; TMView drops it from the
+    lists and refreshes the folder in the background). }
+  FileNotFoundMessage = 'File not found';
 
 type
 
@@ -1427,9 +1431,12 @@ end;
 
 { An image inside a container (M2b): the edition's reader decodes it
   (a stack: its maximum projection) to RGBA; here it becomes a bitmap
-  and its screen copy, like any other full image. }
+  and its screen copy, like any other full image. ACover (Dec 4 2026):
+  AKey is the container file itself, an item of its folder - its first
+  image, small (DecodeContainerCover; made anew, never stored). }
 function LoadContainerEntry(const AKey: TImageKey; ACancel: TCancelCheck;
-  APreviewWidth, APreviewHeight: Integer; APriorityRead: Boolean): IDecodedImage;
+  APreviewWidth, APreviewHeight: Integer; APriorityRead: Boolean;
+  ACover: Boolean = False): IDecodedImage;
 var
   Bitmap: TBGRABitmap;
   Preview: TBGRACustomBitmap;
@@ -1448,7 +1455,10 @@ begin
   else
     IOGate.YieldToDisplay(ACancel);
   try
-    Ok := DecodeContainerEntry(AKey.FileName, ACancel, W, H, RGBA, Error);
+    if ACover then
+      Ok := DecodeContainerCover(AKey.FileName, ACancel, W, H, RGBA, Error)
+    else
+      Ok := DecodeContainerEntry(AKey.FileName, ACancel, W, H, RGBA, Error);
   finally
     if APriorityRead then
       IOGate.EndPriorityRead;
@@ -1639,14 +1649,25 @@ begin
   if IsVirtualName(AFileName) then
   begin
     if not FileExists(ContainerFileOf(AFileName)) then
-      Exit(TDecodedImage.CreateError(Key, 'File not found'));
+      Exit(TDecodedImage.CreateError(Key, FileNotFoundMessage));
     if AQuality = qlPreview then
       Exit(TDecodedImage.CreateError(Key, NoPreviewMessage));
     Exit(LoadContainerEntry(Key, ACancel, APreviewWidth, APreviewHeight, APriorityRead));
   end;
 
+  { A container file (.lif, .nd2) as an item of its folder (Dec 4
+    2026): its first image, small. }
+  if IsContainerName(AFileName) then
+  begin
+    if not FileExists(AFileName) then
+      Exit(TDecodedImage.CreateError(Key, FileNotFoundMessage));
+    if AQuality = qlPreview then
+      Exit(TDecodedImage.CreateError(Key, NoPreviewMessage));
+    Exit(LoadContainerEntry(Key, ACancel, APreviewWidth, APreviewHeight, APriorityRead, True));
+  end;
+
   if not FileExists(AFileName) then
-    Exit(TDecodedImage.CreateError(Key, 'File not found'));
+    Exit(TDecodedImage.CreateError(Key, FileNotFoundMessage));
 
   if not IsSupportedImageFile(AFileName) then
     Exit(TDecodedImage.CreateError(Key, 'Unsupported file format'));

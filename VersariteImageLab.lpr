@@ -34,7 +34,7 @@ uses
   uConfig, uIniEditor, uMediaView, uMView, uMainForm,
   uEdition, uExtensions, uContainers,
   { The microscopy edition's own units. }
-  uPixelProbe, uLifFile, uLifContainer, uCalibrations, uImageScale,
+  uPixelProbe, uLifFile, uLifContainer, uNd2File, uNd2Container, uCalibrations, uImageScale,
   uCalibrationDialog, uMeasureLine, uScaleBar, uTextLabel, uSvgExport, uFijiLink, uFijiRun, uCalibrationPanel, uMarkStylePanel, uCalibrationPage;
 
 {$R *.res}

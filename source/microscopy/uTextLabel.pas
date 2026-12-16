@@ -110,6 +110,7 @@ type
     function Version: Cardinal; override;
     function HandleMouse(AView: TObject; AKind: TOverlayMouseKind; AButton: TOverlayButton;
       AX, AY, AWheel: Integer): Boolean; override;
+    function TutorText(AView: TObject; AX, AY: Integer): string; override;
     function CanBurnIn(const AImageName: string): Boolean; override;
     function BurnIn(ABitmap: TBGRABitmap; const AImageName: string;
       const AMap: TBurnInMap): string; override;
@@ -421,6 +422,20 @@ end;
 function TTextLabels.Version: Cardinal;
 begin
   Result := FVersion;
+end;
+
+{ Tutor mode (Dec 4 2026). }
+function TTextLabels.TutorText(AView: TObject; AX, AY: Integer): string;
+begin
+  Result := '';
+  if not FOn then
+    Exit;
+  Result := 'Text labels';
+  if HitLabel(AX, AY) >= 0 then
+    Result := Result + LineEnding + 'Left click'#9'change this label''s text (empty: remove it)'
+  else
+    Result := Result + LineEnding + 'Left click'#9'a new label here';
+  Result := Result + LineEnding + 'Right click'#9'stop labelling';
 end;
 
 function TTextLabels.CanBurnIn(const AImageName: string): Boolean;

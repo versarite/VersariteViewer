@@ -32,9 +32,13 @@ unit uSortIcons;
   - Load (UI thread): hands the thread the icon folder, extra icon files
     (full paths outside it) and the sort folders to check; a load asked
     for while one runs is done after it, with the newest request.
-  - The thread lists the icon folder (*.ico, *.png; up to 300 files of
-    up to 2 MB each), reads them and the extra files, and checks every
-    sort folder with DirectoryExists.
+  - The thread lists the icon folder (*.ico, *.png; up to 5000 names),
+    reads the first 300 of them (up to 2 MB each, for the slot menu) and
+    the extra files, and checks every sort folder with DirectoryExists.
+    Dec 15 2026 (user: "set image as folder icon" stopped working): the
+    listing used to stop at 300 files, so in a full icon folder (or one
+    with photos in it) a new icon named after its folder was never read;
+    TMView now passes every slot's own icon as an extra file.
   - Bitmap(path, size): the icon as a size x size picture (transparent
     around it if not square): for an .ico the smallest picture at least
     that size (uIconFile.ChooseIconEntry), PNG entries and .png files
@@ -159,7 +163,8 @@ uses
   umedialoader;
 
 const
-  MaxIconFiles = 300;
+  MaxIconFiles = 300;      { read from the listing (the slot menu's pictures) }
+  MaxIconNames = 5000;     { names listed }
   MaxIconBytes = 2 * 1024 * 1024;
   MaxScaled = 400;
 
@@ -319,12 +324,12 @@ begin
             repeat
               if ((Info.Attr and faDirectory) = 0) and IsIconName(Info.Name) then
                 R.FolderFiles.Add(Info.Name);
-            until (FindNext(Info) <> 0) or (R.FolderFiles.Count >= MaxIconFiles) or Terminated;
+            until (FindNext(Info) <> 0) or (R.FolderFiles.Count >= MaxIconNames) or Terminated;
           finally
             FindClose(Info);
           end;
         end;
-        for I := 0 to R.FolderFiles.Count - 1 do
+        for I := 0 to Min(R.FolderFiles.Count, MaxIconFiles) - 1 do
         begin
           if Terminated then
             Break;
@@ -335,7 +340,10 @@ begin
             R.Files.AddObject(IncludeTrailingPathDelimiter(Folder) + R.FolderFiles[I], Data);
           end;
         end;
-        { Icons elsewhere (a full path in the slot). }
+        { The slots' own icons: a full path in the slot, a name in the
+          icon folder, or the one named like the slot's folder (Dec 15
+          2026: read even beyond the listing's first MaxIconFiles; a name
+          that isn't there just fails to read). }
         for I := 0 to Extra.Count - 1 do
         begin
           if Terminated then

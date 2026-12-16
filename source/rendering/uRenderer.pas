@@ -208,6 +208,16 @@ type
     FStrip: TBGRABitmap;
     FStripX, FStripY: Integer;
     FStripVersion: Cardinal;
+    { Tutor mode (Dec 4 2026): the popup and the white bottom line, over
+      everything; FTutorOn: the bottom line replaces the info and
+      diagnostics lines. }
+    FTutorPopup: TBGRABitmap;
+    FTutorPopupX, FTutorPopupY: Integer;
+    FTutorPopupVersion: Cardinal;
+    FTutorBar: TBGRABitmap;
+    FTutorBarX, FTutorBarY: Integer;
+    FTutorBarVersion: Cardinal;
+    FTutorOn: Boolean;
     { The display filters (Phase H); FFilterVersion changes with them. }
     FFilters: TFilterSettings;
     FFilterVersion: Cardinal;
@@ -414,6 +424,20 @@ type
     property StripX: Integer read FStripX;
     property StripY: Integer read FStripY;
     property StripVersion: Cardinal read FStripVersion;
+    { Tutor mode (Dec 4 2026): nil = none. Not owned. Drawn last. }
+    procedure SetTutorPopup(ABitmap: TBGRABitmap; AX, AY: Integer; AVersion: Cardinal);
+    procedure SetTutorBar(ABitmap: TBGRABitmap; AX, AY: Integer; AVersion: Cardinal);
+    property TutorPopup: TBGRABitmap read FTutorPopup;
+    property TutorPopupX: Integer read FTutorPopupX;
+    property TutorPopupY: Integer read FTutorPopupY;
+    property TutorPopupVersion: Cardinal read FTutorPopupVersion;
+    property TutorBar: TBGRABitmap read FTutorBar;
+    property TutorBarX: Integer read FTutorBarX;
+    property TutorBarY: Integer read FTutorBarY;
+    property TutorBarVersion: Cardinal read FTutorBarVersion;
+    { While on, InfoLine and DiagnosticsLine are empty (the tutor's line
+      is there instead). }
+    property TutorOn: Boolean read FTutorOn write FTutorOn;
     { The display filters (uFilters); only the picture on screen changes,
       never the image. }
     procedure SetFilters(const AFilters: TFilterSettings);
@@ -1050,7 +1074,7 @@ var
   Zoom: string;
 begin
   Result := '';
-  if not FShowInfo then
+  if not FShowInfo or FTutorOn then
     Exit;
   Result := FInfoText;
   P := Pos(InfoZoomMarker, Result);
@@ -1080,7 +1104,7 @@ end;
 function TRenderer.DiagnosticsLine: string;
 begin
   Result := '';
-  if not FShowDiagnostics then
+  if not FShowDiagnostics or FTutorOn then
     Exit;
   { Two lines: TMView's part, then the renderer's (a single line ran
     past the right edge on a full-HD screen). }
@@ -1482,6 +1506,22 @@ begin
   FPanelVersion := AVersion;
 end;
 
+procedure TRenderer.SetTutorPopup(ABitmap: TBGRABitmap; AX, AY: Integer; AVersion: Cardinal);
+begin
+  FTutorPopup := ABitmap;
+  FTutorPopupX := AX;
+  FTutorPopupY := AY;
+  FTutorPopupVersion := AVersion;
+end;
+
+procedure TRenderer.SetTutorBar(ABitmap: TBGRABitmap; AX, AY: Integer; AVersion: Cardinal);
+begin
+  FTutorBar := ABitmap;
+  FTutorBarX := AX;
+  FTutorBarY := AY;
+  FTutorBarVersion := AVersion;
+end;
+
 procedure TRenderer.SetStrip(ABitmap: TBGRABitmap; AX, AY: Integer; AVersion: Cardinal);
 begin
   FStrip := ABitmap;
@@ -1602,6 +1642,11 @@ begin
     FilterPanel.Draw(ACanvas, FilterPanelX, FilterPanelY, False);
   if Assigned(Strip) then
     Strip.Draw(ACanvas, StripX, StripY, False);
+  { Tutor mode (Dec 4 2026): over everything. }
+  if Assigned(TutorBar) then
+    TutorBar.Draw(ACanvas, TutorBarX, TutorBarY, False);
+  if Assigned(TutorPopup) then
+    TutorPopup.Draw(ACanvas, TutorPopupX, TutorPopupY, False);
 
   if NewImagePainted then
     ReportPainted;

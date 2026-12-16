@@ -302,10 +302,12 @@ begin
     Result.Found := True;
     Result.Root := Path;
     Result.TargetDirectory := Path;
-    { Resume on a given file, if it lies inside this folder's tree. }
+    { Resume on a given file, if it lies inside this folder's tree. An
+      image inside a container: on the container's item (Dec 4 2026: a
+      container's images are not in its folder's list). }
     if ASelect <> '' then
     begin
-      SelectPath := TNavigator.FullPath(ASelect);
+      SelectPath := ContainerFileOf(TNavigator.FullPath(ASelect));
       SelectDirectory := ExcludeTrailingPathDelimiter(ItemDirectory(SelectPath));
       if TNavigator.IsInside(SelectDirectory, Path) and ItemExists(SelectPath) then
       begin
@@ -314,23 +316,32 @@ begin
       end;
     end;
   end
-  else if IsContainerName(Path) and FileExists(Path) then
+  else if IsContainerName(Path) and FileExists(Path)
+    and not SameText(ContainerFileOf(TNavigator.FullPath(ASelect)), Path) then
   begin
-    { A container (.lif) opened: its folder, on its first image (user,
-      Day 25: a one-time folder). Never in MView (no reader). }
+    { A container (.lif, .nd2) opened (user, Day 25: a one-time folder;
+      Dec 4 2026: a listing of its own, its images only, and the whole
+      tree - the wheel stays inside it until "back"). On its first
+      image. Never in MView (no reader). }
     Result.Found := True;
     ContainerOpened := Path;
-    Result.TargetDirectory := ExcludeTrailingPathDelimiter(ExtractFileDir(Path));
-    Result.Root := TNavigator.ChooseRoot(Result.TargetDirectory, ARecursive);
+    Result.TargetDirectory := Path;
+    Result.Root := Path;
   end
   else if ItemExists(Path) then
   begin
     { A file; or an image inside a container (its container is its
-      folder; for an ordinary file ItemExists = FileExists). }
+      listing and tree, as above; for an ordinary file ItemExists =
+      FileExists); or a container asked for with itself (or one of its
+      images) as ASelect: its item in its folder, like a file (Dec 4
+      2026: "back" out of it, a file manager's cursor on it). }
     Result.Found := True;
     Result.TargetFile := Path;
-    Result.TargetDirectory := ExcludeTrailingPathDelimiter(ItemDirectory(Path));
-    Result.Root := TNavigator.ChooseRoot(Result.TargetDirectory, ARecursive);
+    Result.TargetDirectory := ExcludeTrailingPathDelimiter(ListedDirectory(Path));
+    if IsVirtualName(Path) then
+      Result.Root := Result.TargetDirectory
+    else
+      Result.Root := TNavigator.ChooseRoot(Result.TargetDirectory, ARecursive);
   end;
   Alive;
 
@@ -345,8 +356,8 @@ begin
       Index := -1;
       if (ASelect <> '') and SameText(ContainerFileOf(TNavigator.FullPath(ASelect)), ContainerOpened) then
         Index := Result.Listing.IndexOfFile(TNavigator.FullPath(ASelect));
-      if Index < 0 then
-        Index := Result.Listing.FirstOfContainer(ContainerOpened);
+      if (Index < 0) and (Result.Listing.Count > 0) then
+        Index := 0;
       if Index >= 0 then
         Result.TargetFile := Result.Listing.FileName(Index);
     end;

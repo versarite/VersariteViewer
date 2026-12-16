@@ -34,7 +34,9 @@ program TestNavigation;
   images, and a navigator that only works from those lists
   (ReadsDisk = False, OpenListed, ListedKey).
   File dates: a1_2 = 2020-01-02, a1_3 = a1_10 = 2020-01-01.
-  M2b (Day 25) adds containers (uContainers) in a tree of their own,
+  M2b (Day 25) adds containers (uContainers) in a tree of their own
+  (Dec 4 2026: a container is one item of its folder, and a listing
+  and tree of its own when opened),
   last, with a fake reader for '.fak' files (one entry per line): before
   it is registered nothing changes; after it, a .fak is a one-time
   folder (Day 25): its entries are listed among its folder's images, it
@@ -882,9 +884,10 @@ begin
       Tree.Build(CRoot, True, nil, True);
       Check('tree: still root and Z (a container is no folder of the tree)', (Tree.Count = 2)
         and (Tree.IndexOf(Stack) < 0), IntToStr(Tree.Count));
-      Check('  root: img.jpg and the 3 images of stack.fak', (Tree.ImagesOf(CRoot) <> nil)
-        and (Tree.ImagesOf(CRoot).Count = 4), IntToStr(Tree.ImagesOf(CRoot).Count));
-      Check('  its images are virtual names', Tree.ImagesOf(CRoot).IndexOfFile(S2) >= 0);
+      Check('  root: img.jpg and the two containers as items (Dec 4)', (Tree.ImagesOf(CRoot) <> nil)
+        and (Tree.ImagesOf(CRoot).Count = 3), IntToStr(Tree.ImagesOf(CRoot).Count));
+      Check('  the container file is listed, not its images', (Tree.ImagesOf(CRoot).IndexOfFile(Stack) >= 0)
+        and (Tree.ImagesOf(CRoot).IndexOfFile(S2) < 0));
       Check('  the root''s containers: empty.fak, stack.fak',
         (Tree.ImagesOf(CRoot).ContainerCount = 2)
         and (Name(Tree.ImagesOf(CRoot).Container(0)) = 'empty.fak')
@@ -901,46 +904,65 @@ begin
       Tree.Free;
     end;
 
+    { An opened container is a tree of its own: one node, its images. }
+    Tree := TDirectoryTree.Create;
+    try
+      Tree.Build(Stack, True, nil, True);
+      Check('tree of a container: one node, its 3 images', (Tree.Count = 1)
+        and (Tree.ImagesOf(Stack) <> nil) and (Tree.ImagesOf(Stack).Count = 3),
+        IntToStr(Tree.Count));
+    finally
+      Tree.Free;
+    end;
+
     List := TDirectoryImages.Create;
     try
       List.Scan(CRoot);
-      Check('folder listing: img.jpg and the 3 images of stack.fak', List.Count = 4, IntToStr(List.Count));
-      Check('  with the container file''s size', List.FileSize(List.IndexOfFile(S2)) > 0);
+      Check('folder listing: img.jpg and the two containers', List.Count = 3, IntToStr(List.Count));
+      Check('  the container with its file''s size', List.FileSize(List.IndexOfFile(Stack)) > 0);
       Check('  its containers', (List.ContainerCount = 2) and SameText(List.Container(1), Stack));
-      Check('  FirstOfContainer', (List.FirstOfContainer(Stack) >= 0)
-        and IsVirtualName(List.FileName(List.FirstOfContainer(Stack))));
+      List.Scan(Stack);
+      Check('listing of a container: its 3 images', (List.Count = 3) and (List.IndexOfFile(S2) >= 0)
+        and SameText(List.Directory, Stack), IntToStr(List.Count));
     finally
       List.Free;
     end;
+    Check('ListedDirectory: inside a container the container; a file its folder',
+      SameText(ListedDirectory(S2), Stack) and SameText(ListedDirectory(Stack), CRoot),
+      ListedDirectory(S2));
 
     Nav := NewNavigator;
     try
       Nav.OpenPath(CRoot);
-      Check('open the folder: img.jpg', Name(Nav.CurrentFileName) = 'img.jpg', Nav.CurrentFileName);
-      Check('  4 images (the container''s among them)', Nav.ImageCount = 4, IntToStr(Nav.ImageCount));
+      Check('open the folder: empty.fak first (name order: a container is an item like a file)',
+        Name(Nav.CurrentFileName) = 'empty.fak', Nav.CurrentFileName);
+      Check('  3 items (img.jpg and the containers)', Nav.ImageCount = 3, IntToStr(Nav.ImageCount));
       Check('  FolderContainers: 2', Length(Nav.FolderContainers) = 2,
         IntToStr(Length(Nav.FolderContainers)));
-      Check('the wheel walks into the container', Nav.NextImage and IsVirtualName(Nav.CurrentFileName),
+      Check('the wheel: img.jpg, then stack.fak''s item, not into it',
+        Nav.NextImage and (Name(Nav.CurrentFileName) = 'img.jpg')
+        and Nav.NextImage and SameText(Nav.CurrentFileName, Stack), Nav.CurrentFileName);
+      Check('next directory from there: Z', Nav.NextDirectory and (Name(Nav.CurrentFileName) = 'z.jpg'),
         Nav.CurrentFileName);
-      Check('  its folder is the real folder', SameText(Nav.CurrentDirectory, CRoot), Nav.CurrentDirectory);
-      Check('next directory from inside it: Z (passes it like a file)',
-        Nav.NextDirectory and (Name(Nav.CurrentFileName) = 'z.jpg'), Nav.CurrentFileName);
 
       Nav.OpenPath(Stack);
-      Check('open the container: its folder, on its first image', IsVirtualName(Nav.CurrentFileName)
-        and SameText(ContainerFileOf(Nav.CurrentFileName), Stack)
-        and SameText(Nav.CurrentDirectory, CRoot), Nav.CurrentFileName);
-      Check('  the tree of the folder''s parent, as for a file', SameText(Nav.RootDirectory, Base),
-        Nav.RootDirectory);
+      Check('open the container: on its first image', IsVirtualName(Nav.CurrentFileName)
+        and SameText(ContainerFileOf(Nav.CurrentFileName), Stack), Nav.CurrentFileName);
+      Check('  its own listing and tree', SameText(Nav.CurrentDirectory, Stack)
+        and SameText(Nav.RootDirectory, Stack) and (Nav.ImageCount = 3), Nav.CurrentDirectory);
+      Check('  the wheel stays inside it (wraps)', Nav.NextImage and Nav.NextImage and Nav.NextImage
+        and IsVirtualName(Nav.CurrentFileName), Nav.CurrentFileName);
+      Check('  no other folder to go to', not Nav.NextDirectory);
 
       Nav.OpenPath(S2);
-      Check('open an image in it: that image', SameText(Nav.CurrentFileName, S2), Nav.CurrentFileName);
+      Check('open an image in it: that image, in the container''s listing',
+        SameText(Nav.CurrentFileName, S2) and SameText(Nav.CurrentDirectory, Stack), Nav.CurrentFileName);
       Check('ListedKey: the container''s size',
         Nav.ListedKey(S2, Key) and (Key.FileSize > 0) and SameText(Key.FileName, S2));
 
       Nav.OpenPath(CRoot, S2);
-      Check('open the folder, resume on an image in a container', SameText(Nav.CurrentFileName, S2),
-        Nav.CurrentFileName);
+      Check('open the folder, resume from an image in a container: on its item',
+        SameText(Nav.CurrentFileName, Stack), Nav.CurrentFileName);
     finally
       Nav.Free;
     end;

@@ -159,6 +159,7 @@ type
     function Version: Cardinal; override;
     function HandleMouse(AView: TObject; AKind: TOverlayMouseKind; AButton: TOverlayButton;
       AX, AY, AWheel: Integer): Boolean; override;
+    function TutorText(AView: TObject; AX, AY: Integer): string; override;
     function CanBurnIn(const AImageName: string): Boolean; override;
     function BurnIn(ABitmap: TBGRABitmap; const AImageName: string;
       const AMap: TBurnInMap): string; override;
@@ -762,6 +763,28 @@ end;
 
 { Finished lines (not a reference measurement) of this image; a line
   being drawn is left out. }
+{ Tutor mode (Dec 4 2026). }
+function TMeasureLine.TutorText(AView: TObject; AX, AY: Integer): string;
+begin
+  Result := '';
+  if FState = msOff then
+    Exit;
+  if FReference then
+    Result := 'Reference measurement (for a calibration)'
+  else
+    Result := 'Measuring';
+  if FState = msFollowing then
+    Result := Result + LineEnding + 'Left click'#9'the end of the line'
+  else
+  begin
+    Result := Result + LineEnding + 'Left click'#9'the start of a line';
+    if not FReference then
+      Result := Result + LineEnding + 'Shift + left click'#9'a further line (the ones before stay)';
+  end;
+  Result := Result + LineEnding + 'Right click'#9'stop measuring'
+    + LineEnding + 'The loupe beside the mouse shows where the click lands.';
+end;
+
 function TMeasureLine.CanBurnIn(const AImageName: string): Boolean;
 var
   I: Integer;

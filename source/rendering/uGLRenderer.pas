@@ -240,6 +240,10 @@ type
     FFilterPanelUploaded: Cardinal;
     FStripBar: TGLTextBar;       { the preview strip (Day 27) }
     FStripUploaded: Cardinal;
+    FTutorPopupBar: TGLTextBar;  { tutor mode (Dec 4 2026) }
+    FTutorPopupUploaded: Cardinal;
+    FTutorBarBar: TGLTextBar;
+    FTutorBarUploaded: Cardinal;
     FBadgeBar: TGLTextBar;       { the mode badge ("TC") }
     FBadgeUploaded: Cardinal;
     FNoticeBar: TGLTextBar;      { a notice in the middle (Day 24) }
@@ -849,6 +853,10 @@ begin
   FPanelUploaded := 0;
   ForgetBar(FFilterPanelBar);
   ForgetBar(FStripBar);
+  ForgetBar(FTutorPopupBar);
+  FTutorPopupUploaded := 0;
+  ForgetBar(FTutorBarBar);
+  FTutorBarUploaded := 0;
   ForgetBar(FBadgeBar);
   FBadgeUploaded := 0;
   ForgetBar(FNoticeBar);
@@ -1906,6 +1914,30 @@ begin
       glEnable(GL_BLEND);
       glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
       DrawBar(FStripBar, StripX, StripY);
+      glDisable(GL_BLEND);
+    end;
+  end;
+  { Tutor mode (Dec 4 2026): the bottom line and the popup, over
+    everything. }
+  if Assigned(TutorBar) then
+  begin
+    UpdatePanel(TutorBar, TutorBarVersion, FTutorBarBar, FTutorBarUploaded);
+    if FTutorBarBar.Texture <> 0 then
+    begin
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      DrawBar(FTutorBarBar, TutorBarX, TutorBarY);
+      glDisable(GL_BLEND);
+    end;
+  end;
+  if Assigned(TutorPopup) then
+  begin
+    UpdatePanel(TutorPopup, TutorPopupVersion, FTutorPopupBar, FTutorPopupUploaded);
+    if FTutorPopupBar.Texture <> 0 then
+    begin
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      DrawBar(FTutorPopupBar, TutorPopupX, TutorPopupY);
       glDisable(GL_BLEND);
     end;
   end;

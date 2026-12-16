@@ -20,7 +20,8 @@ unit uDoubleCommander;
   Owns
   ----
   The connection (one socket / pipe handle, kept open), the token Double
-  Commander gave at the pairing (VersariteViewer.dctoken next to the ini).
+  Commander gave at the pairing (<edition>.dctoken next to the ini:
+  VersariteViewer.dctoken, VersariteImageLab.dctoken).
 
   Knows
   -----
@@ -28,9 +29,12 @@ unit uDoubleCommander;
 
   Responsibilities
   ----------------
-  - Connect, say HELLO with the token; the first time Double Commander
-    asks its user whether to allow VersariteViewer: the answer is waited
-    for without blocking (Poll keeps returning "no answer" meanwhile).
+  - Connect, say HELLO with the edition's name (EditionId: VersariteViewer,
+    VersariteImageLab - Dec 4 2026: the Lab said "VersariteViewer" too)
+    and the token; the first time Double Commander asks its user whether
+    to allow it (or its remoteallow.txt must name it): the answer is
+    waited for without blocking (Poll keeps returning "no answer"
+    meanwhile).
   - Poll: the active panel's folder (file system only) and the file under
     its cursor; PanelItems: the files under both cursors.
   - Open: a running Double Commander is told the folder (cm_ChangeDir
@@ -157,8 +161,17 @@ uses
   ;
 
 const
-  ClientName = 'VersariteViewer';
   AnswerWaitMs = 300;
+
+{ The name this program says to Double Commander: its edition's
+  (Dec 4 2026: VersariteViewer, VersariteImageLab - so Double Commander's
+  allow list and its question name the program that asks). }
+function ClientName: string;
+begin
+  Result := EditionId;
+end;
+
+const
   RetryMs = 1000;                { a missing Double Commander is looked for once a second }
 
 {$IFDEF UNIX}
@@ -657,7 +670,8 @@ begin
     else
     begin
       FState := dsDenied;
-      FInfo := 'Double Commander refused (allow VersariteViewer there, then switch following off and on)';
+      FInfo := 'Double Commander refused (allow ' + ClientName
+        + ' there - its remoteallow.txt - then switch following off and on)';
       Disconnect;
       FState := dsDenied;
       Exit;
@@ -760,6 +774,7 @@ function TDoubleCommanderLink.Open(const AProgram, AFolder: string): Boolean;
 var
   F: TStringArray;
   P: TProcess;
+  I: Integer;
 begin
   if not FConfigured then
     Exit(False);
@@ -795,6 +810,19 @@ begin
     begin
       P.Executable := AProgram;
       P.Options := [];
+    end;
+    { Dec 4 2026, Ubuntu 24.04: a Wayland session. A Qt6 Double Commander
+      there is a Wayland window, and a Wayland window can't be placed by
+      anyone - not by VV, not by itself (SET WINDOW is ignored): side by
+      side did nothing. Started through XWayland (QT_QPA_PLATFORM=xcb) it
+      is an X window again and places itself. A choice already in the
+      environment is kept; GTK builds don't read this variable. }
+    if (GetEnvironmentVariable('WAYLAND_DISPLAY') <> '')
+      and (GetEnvironmentVariable('QT_QPA_PLATFORM') = '') then
+    begin
+      for I := 1 to GetEnvironmentVariableCount do
+        P.Environment.Add(GetEnvironmentString(I));
+      P.Environment.Add('QT_QPA_PLATFORM=xcb');
     end;
     {$ELSE}
     { Windows: started on its own (no console, not waited for); it

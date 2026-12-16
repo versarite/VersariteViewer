@@ -12,7 +12,8 @@ unit uImageScale;
 
   The order (the first that knows wins)
   -------------------------------------
-  1. The file itself: an image inside a .lif (its pixel size); a TIFF
+  1. The file itself: an image inside a .lif or an .nd2 (Dec 4 2026:
+     the Nikon Ti's frames, uNd2Container) - its pixel size; a TIFF
      or PNG that states its scale (Day 26: a copy saved by MView Lab,
      or an ImageJ / Fiji TIFF; uImageFileScale).
   2. A matching .lif (user, Day 25): an exported TIFF carries no µm (72
@@ -33,8 +34,9 @@ unit uImageScale;
 
   Owns
   ----
-  - The metadata reader 'Leica LIF' (registered with uExtensions): 1
-    and 2. One opened .lif kept (the last one: browsing a folder of
+  - The metadata readers 'Leica LIF' (registered with uExtensions): 1
+    and 2; 'Nikon ND2': 1 (uNd2Container keeps its own opened file).
+    One opened .lif kept (the last one: browsing a folder of
     exports asks the same .lif again and again), under a lock.
   - The calibration list (loaded from calibrations.ini at first use),
     the chosen one's name and "Confocal" (in the edition's ini,
@@ -57,7 +59,7 @@ unit uImageScale;
   ------------------
   interface:      uCalibrations
   implementation: uEdition, uExtensions, uContainers, uLifFile,
-                  uLifContainer, uImageFileScale
+                  uLifContainer, uNd2Container, uImageFileScale
   Libraries:      SysUtils, SyncObjs, IniFiles
 
   Used by
@@ -124,6 +126,7 @@ uses
   uContainers,
   uLifFile,
   uLifContainer,
+  uNd2Container,
   uImageFileScale;
 
 var
@@ -301,6 +304,32 @@ begin
   if Lock = nil then
     Exit;                         { shutting down (finalization ran) }
   Result := ReadInsideLif(AFileName, AMeta) or ReadMatchingLif(AFileName, AMeta);
+end;
+
+{ 1: a frame inside an .nd2 (Dec 4 2026): its µm, objective, and the
+  panel's lines (the file's, then the frame's time and stage position). }
+function ReadNd2Metadata(const AFileName: string; var AMeta: TImageMetadata): Boolean;
+var
+  Px: Double;
+  W, H: Integer;
+  Microscope, Objective: string;
+  Lines: TStringArray;
+begin
+  Result := False;
+  if Lock = nil then
+    Exit;                         { shutting down (finalization ran) }
+  if not Nd2MetadataFor(AFileName, Px, W, H, Microscope, Objective, Lines) then
+    Exit;
+  AMeta.PixelSizeX := Px;
+  AMeta.PixelSizeY := Px;
+  AMeta.ScaleWidth := W;
+  AMeta.ScaleHeight := H;
+  AMeta.ScaleSource := '';
+  AMeta.Microscope := Microscope;
+  AMeta.Objective := Objective;
+  AMeta.Zoom := 0;                { a camera: no scanner zoom }
+  AMeta.Lines := Lines;
+  Result := True;
 end;
 
 const
@@ -655,6 +684,7 @@ initialization
   { The file's own statement first (Day 26). }
   RegisterMetadataReader('File scale', @ReadFileScaleMetadata);
   RegisterMetadataReader('Leica LIF', @ReadLifMetadata);
+  RegisterMetadataReader('Nikon ND2', @ReadNd2Metadata);
   RegisterDerivedImageHandler(@HandleDerived);
   RegisterImageScaleQuery(@QueryScale);
   { Explained on the settings screen (1.1, uEdition); written by the

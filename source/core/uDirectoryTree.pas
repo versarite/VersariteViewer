@@ -324,6 +324,18 @@ begin
     ANode.FImages.BeginFill(ANode.Path);
   end;
 
+  { An opened container is the whole tree (Dec 4 2026): its own
+    images, no folders. }
+  if IsContainerName(ANode.Path) then
+  begin
+    if FCollectImages then
+    begin
+      ANode.FImages.AddContainerEntries(ANode.Path);
+      ANode.FImages.EndFill;
+    end;
+    Exit;
+  end;
+
   Names := TStringList.Create;
   try
     Entries := 0;
@@ -342,20 +354,15 @@ begin
             if Descend and not SkipDirectory(ANode.Path, SearchRec) then
               Names.Add(SearchRec.Name);
           end
-          { A container (.lif, only with an edition's reader; user, Day
-            25): no folder of the tree, a one-time folder: its images
-            are listed with the folder's own, at its place; and it is
-            in the folder's container list (the side panel). }
+          { A container (.lif, .nd2, only with an edition's reader;
+            user, Day 25): no folder of the tree, one item of the
+            folder at its place (Dec 4 2026; its images when it is
+            opened), and in the folder's container list (side panel). }
           else if IsContainerName(SearchRec.Name) then
           begin
             if FCollectImages then
-            begin
-              ANode.FImages.AddContainer(Prefix + SearchRec.Name);
-              if Assigned(FCancel) and FCancel() then
-                FCancelled := True
-              else
-                ANode.FImages.AddContainerEntries(Prefix + SearchRec.Name);
-            end;
+              ANode.FImages.AddContainer(Prefix + SearchRec.Name, SearchRec.Size,
+                FileDateToDateTime(SearchRec.Time));
           end
           else if FCollectImages and IsSupportedImageFile(SearchRec.Name) then
             { The same fields TDirectoryImages.Scan takes, so a key

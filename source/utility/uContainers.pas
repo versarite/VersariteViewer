@@ -27,10 +27,18 @@ unit uContainers;
   readers replace them), so ExtractFileDir of a virtual name is still
   the real folder the container lies in.
 
-  A container is a one-time folder (user, Day 25): not a folder of the
-  tree (the folder gestures pass it like a file); its images are listed
-  with its folder's own images, at its place, so the wheel walks into
-  it and out again. ItemDirectory of an image inside it is that folder.
+  A container is a one-time folder (user, Day 25; Dec 4 2026): not a
+  folder of the tree (the folder gestures pass it like a file). In its
+  folder it is ONE item among the images, at its place in the order,
+  shown as its first image, small (DecodeContainerCover). Opened
+  (OpenMedia on the container file: the side panel, a double-click on
+  its item) it is a listing of its own: the wheel walks through its
+  images only (ListedDirectory of an image inside it is the container
+  file), and "back" returns to its folder, on its item. ItemDirectory /
+  RealFolderOf of an image inside it are still the folder it lies in
+  (saving, the file manager).
+  (Before Dec 4 its images were listed with the folder's own: a folder
+  with a few .nd2 of 30 frames each then hid its own images.)
 
   Owns
   ----
@@ -46,13 +54,17 @@ unit uContainers;
     extension ('.lif'), a function that lists the entries, one that
     decodes an entry to RGBA.
   - IsContainerName (by extension), IsVirtualName, MakeVirtualName,
-    SplitVirtual, ContainerFileOf, ItemDirectory, ItemExists, RealFolderOf,
+    SplitVirtual, ContainerFileOf, ItemDirectory, ListedDirectory,
+    ItemExists, RealFolderOf,
     DisplayItemName ('sample.lif › Series009'), ItemBaseName (for the
     names of saved copies: 'sample_Series009').
   - ListContainer: the entries' virtual names, with the container
     file's size and time (an entry's key changes when the file does).
   - DecodeContainerEntry: RGBA pixels of one entry (stacks: the maximum
     projection; a stack's frame by its own id).
+  - DecodeContainerCover: the container file's item in its folder - its
+    first entry, made small (ContainerCoverSide), made anew each time
+    (not stored in the icon folder; user, Dec 4 2026).
   - Stacks (Day 26): RegisterContainerStacks adds to a reader the
     frames of an entry (ListContainerEntries with a virtual name: the
     stack's frames, their ids relative to the container file like any
@@ -133,10 +145,14 @@ function MakeVirtualName(const AFile, AId: string): string;
 function SplitVirtual(const AName: string; out AFile, AId: string): Boolean;
 { The container file of a virtual name; an ordinary name as it is. }
 function ContainerFileOf(const AName: string): string;
-{ The folder an item is listed in: for an image inside a container,
-  the folder the container lies in (its images are listed there, at its
-  place); else ExtractFileDir (as the core always did). }
+{ The real folder an item belongs to: for an image inside a container,
+  the folder the container lies in; else ExtractFileDir (as the core
+  always did). For saving next to it, and the file manager. }
 function ItemDirectory(const AName: string): string;
+{ The listing an item is in (Dec 4 2026): for an image inside a
+  container, the container file (opened, it is a listing of its own);
+  else ExtractFileDir. }
+function ListedDirectory(const AName: string): string;
 { FileExists, for a virtual name that of its container. }
 function ItemExists(const AName: string): Boolean;
 { The real folder on disk: where the container lies, or the file's. }
@@ -157,6 +173,16 @@ function ListContainerEntries(const AFile: string; out AEntries: TContainerEntry
 { The reader's note on an image inside a container; '' = none. }
 function ContainerEntryNote(const AName: string): string;
 function DecodeContainerEntry(const AName: string; ACancel: TCancelCheck;
+  out AWidth, AHeight: Integer; out ARGBA: TBytes; out AError: string): Boolean;
+
+const
+  { The longest side of a container's item in its folder (pixels). }
+  ContainerCoverSide = 320;
+
+{ The container file AFile as an item of its folder: its first entry (a
+  stack: its projection), scaled down to ContainerCoverSide (never up).
+  False and AError if it has no entry or can't be read. }
+function DecodeContainerCover(const AFile: string; ACancel: TCancelCheck;
   out AWidth, AHeight: Integer; out ARGBA: TBytes; out AError: string): Boolean;
 
 implementation
@@ -275,6 +301,14 @@ begin
     one-time folder; its images are listed with that folder's own). For
     an ordinary name exactly as before (a drive root keeps its slash). }
   Result := ExtractFileDir(ContainerFileOf(AName));
+end;
+
+function ListedDirectory(const AName: string): string;
+begin
+  if IsVirtualName(AName) then
+    Result := ContainerFileOf(AName)
+  else
+    Result := ExtractFileDir(AName);
 end;
 
 function ItemExists(const AName: string): Boolean;
@@ -429,6 +463,94 @@ begin
     if AError = '' then
       AError := 'could not read ' + DisplayItemName(AName);
   end;
+end;
+
+{ RGBA scaled down so its longest side is AMaxSide (box filter: every
+  source pixel counts, so thin bright structures don't vanish). }
+procedure ShrinkRGBA(var AWidth, AHeight: Integer; var ARGBA: TBytes; AMaxSide: Integer);
+var
+  W, H, X, Y, SX, SY, X0, X1, Y0, Y1, C, N: Integer;
+  Scale: Double;
+  Sum: array[0..3] of Int64;
+  Small: TBytes;
+  P: PtrInt;
+begin
+  if (AWidth <= AMaxSide) and (AHeight <= AMaxSide) then
+    Exit;
+  if AWidth >= AHeight then
+    Scale := AMaxSide / AWidth
+  else
+    Scale := AMaxSide / AHeight;
+  W := Round(AWidth * Scale);
+  H := Round(AHeight * Scale);
+  if W < 1 then W := 1;
+  if H < 1 then H := 1;
+  SetLength(Small, W * H * 4);
+  for Y := 0 to H - 1 do
+  begin
+    Y0 := (Y * AHeight) div H;
+    Y1 := ((Y + 1) * AHeight) div H;
+    if Y1 <= Y0 then Y1 := Y0 + 1;
+    for X := 0 to W - 1 do
+    begin
+      X0 := (X * AWidth) div W;
+      X1 := ((X + 1) * AWidth) div W;
+      if X1 <= X0 then X1 := X0 + 1;
+      for C := 0 to 3 do
+        Sum[C] := 0;
+      N := 0;
+      for SY := Y0 to Y1 - 1 do
+      begin
+        P := (PtrInt(SY) * AWidth + X0) * 4;
+        for SX := X0 to X1 - 1 do
+        begin
+          Inc(Sum[0], ARGBA[P]);
+          Inc(Sum[1], ARGBA[P + 1]);
+          Inc(Sum[2], ARGBA[P + 2]);
+          Inc(Sum[3], ARGBA[P + 3]);
+          Inc(P, 4);
+          Inc(N);
+        end;
+      end;
+      P := (PtrInt(Y) * W + X) * 4;
+      for C := 0 to 3 do
+        Small[P + C] := Sum[C] div N;
+    end;
+  end;
+  ARGBA := Small;
+  AWidth := W;
+  AHeight := H;
+end;
+
+function DecodeContainerCover(const AFile: string; ACancel: TCancelCheck;
+  out AWidth, AHeight: Integer; out ARGBA: TBytes; out AError: string): Boolean;
+var
+  Entries: TContainerEntryArray;
+begin
+  AWidth := 0;
+  AHeight := 0;
+  ARGBA := nil;
+  AError := '';
+  Result := False;
+  if not IsContainerName(AFile) then
+  begin
+    AError := 'not a container';
+    Exit;
+  end;
+  if not ListContainerEntries(AFile, Entries) then
+  begin
+    AError := ExtractFileName(AFile) + ' can''t be read';
+    Exit;
+  end;
+  if Length(Entries) = 0 then
+  begin
+    AError := 'no images in ' + ExtractFileName(AFile);
+    Exit;
+  end;
+  Result := DecodeContainerEntry(MakeVirtualName(AFile, Entries[0].Id), ACancel,
+    AWidth, AHeight, ARGBA, AError);
+  if Result then
+    ShrinkRGBA(AWidth, AHeight, ARGBA, ContainerCoverSide);
 end;
 
 end.

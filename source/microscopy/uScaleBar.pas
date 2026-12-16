@@ -207,6 +207,7 @@ type
     function Version: Cardinal; override;
     function HandleMouse(AView: TObject; AKind: TOverlayMouseKind; AButton: TOverlayButton;
       AX, AY, AWheel: Integer): Boolean; override;
+    function TutorText(AView: TObject; AX, AY: Integer): string; override;
     function CanBurnIn(const AImageName: string): Boolean; override;
     function BurnIn(ABitmap: TBGRABitmap; const AImageName: string;
       const AMap: TBurnInMap): string; override;
@@ -1052,6 +1053,29 @@ end;
 
 { A fixed bar of this image (the length chosen; finished or getting its
   thickness). }
+{ Tutor mode (Dec 4 2026). }
+function TScaleBar.TutorText(AView: TObject; AX, AY: Integer): string;
+begin
+  Result := '';
+  case FState of
+    ssWaiting:
+      Result := 'Scale bar: placing it' + LineEnding
+        + 'Left click'#9'one end of the bar';
+    ssLength:
+      Result := 'Scale bar: its length' + LineEnding
+        + 'Move sideways'#9'longer / shorter' + LineEnding
+        + 'Left click'#9'this length' + LineEnding
+        + 'Wheel'#9'thicker / thinner';
+    ssThickness:
+      Result := 'Scale bar: its thickness' + LineEnding
+        + 'Wheel'#9'thicker / thinner' + LineEnding
+        + 'Left click'#9'done';
+  else
+    Exit;
+  end;
+  Result := Result + LineEnding + 'Right click'#9'stop placing it';
+end;
+
 function TScaleBar.CanBurnIn(const AImageName: string): Boolean;
 begin
   Result := (AImageName <> '') and (AImageName = FBarImage) and (FMicrons > 0)

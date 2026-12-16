@@ -164,6 +164,7 @@ type
     FMouseProfile    : string;
     FMouseHideTime   : Integer;
     FZonesEnabled    : Boolean;
+    FTutorMode       : Boolean;   { Dec 4 2026: Alt (Dec 7: tapped twice) explains the mouse }
     FEdgeWidth       : Integer;
     FZoneMenuSort    : string;    { Day 40: per zone, the context menu entry 1..5 }
     FBottomEdgeMs    : Integer;
@@ -367,6 +368,10 @@ type
     property MouseHideTime   : Integer read FMouseHideTime;
     { The zones of the mouse profile; off = only [Anywhere] counts. }
     property ZonesEnabled    : Boolean read FZonesEnabled;
+    { Tutor mode (Dec 4 2026, user): a double tap on Alt (Dec 7 2026)
+      shows what the mouse does where it is. [Mouse] TutorMode=0 switches
+      it off. }
+    property TutorMode       : Boolean read FTutorMode;
     { [Mouse] EdgeWidth / BottomEdgeMs / TopEdgeMs (Day 27, testers): the
       mouse resting at the bottom edge (zones off) switches zoom mode,
       at the top edge it opens the preview strip; 0 ms = off. }
@@ -446,6 +451,10 @@ type
       with, 0 = Double Commander (default), 1 = Total Commander (Windows
       only). Taken at the start (uFileManager.SelectFileManager). }
     property DirManager      : Integer read FDirManager;
+    { Dec 4 2026: chosen from the menu when none is (each program has its
+      own: the Lab's ini doesn't know VV's choice). Written with Save;
+      it takes effect at the next start. }
+    procedure SetDirManager(AValue: Integer);
     { The configured program of the file manager in use. }
     function FileManagerProgram: string;
     { [Sort] ShowInFileManager (1.4, user): a click on a sort button
@@ -604,6 +613,7 @@ const
   DefaultZoneMenuSort   = '3333';
   KEY_BOTTOM_EDGE_MS    = 'BottomEdgeMs';
   KEY_TOP_EDGE_MS       = 'TopEdgeMs';
+  KEY_TUTOR_MODE        = 'TutorMode';
   KEY_SORT_MODE         = 'SortMode';
   KEY_RECURSIVE         = 'Recursive';
   KEY_WRAP_AROUND       = 'WrapAround';
@@ -963,6 +973,7 @@ begin
   FPreviewStrip    := False;
   FSmallImageZoom  := 33;
   FZonesEnabled    := True;
+  FTutorMode       := True;
   FEdgeWidth       := 12;
   FZoneMenuSort    := DefaultZoneMenuSort;
   FBottomEdgeMs    := 1000;
@@ -1180,6 +1191,7 @@ begin
     FMouseProfile  := Ini.ReadString(SEC_MOUSE, KEY_MOUSE_PROFILE, FMouseProfile);
     FMouseHideTime := Ini.ReadInteger(SEC_MOUSE, KEY_MOUSE_HIDE_TIME, FMouseHideTime);
     FZonesEnabled  := Ini.ReadBool(SEC_MOUSE, KEY_ZONES_ENABLED, FZonesEnabled);
+    FTutorMode     := Ini.ReadBool(SEC_MOUSE, KEY_TUTOR_MODE, FTutorMode);
     FEdgeWidth     := EnsureRange(Ini.ReadInteger(SEC_MOUSE, KEY_EDGE_WIDTH, FEdgeWidth), 2, 60);
     FZoneMenuSort  := Trim(Ini.ReadString(SEC_MOUSE, KEY_ZONE_MENU_SORT, FZoneMenuSort));
     FBottomEdgeMs  := EnsureRange(Ini.ReadInteger(SEC_MOUSE, KEY_BOTTOM_EDGE_MS, FBottomEdgeMs), 0, 10000);
@@ -1278,6 +1290,11 @@ begin
   end;
 end;
 
+procedure TConfig.SetDirManager(AValue: Integer);
+begin
+  FDirManager := EnsureRange(AValue, dmNone, dmTotalCommander);
+end;
+
 procedure TConfig.Save;
 var
   Ini: TMemIniFile;
@@ -1344,6 +1361,7 @@ begin
     Ini.WriteString(SEC_MOUSE, KEY_ZONE_MENU_SORT, FZoneMenuSort);
     Ini.WriteInteger(SEC_MOUSE, KEY_BOTTOM_EDGE_MS, FBottomEdgeMs);
     Ini.WriteInteger(SEC_MOUSE, KEY_TOP_EDGE_MS, FTopEdgeMs);
+    Ini.WriteBool(SEC_MOUSE, KEY_TUTOR_MODE, FTutorMode);
 
     Ini.WriteBool(SEC_RENDERER, KEY_USE_MIPMAPS, FUseMipMaps);
     Ini.WriteBool(SEC_RENDERER, KEY_USE_GPU, FUseGPU);
@@ -1584,7 +1602,7 @@ type
   end;
 
 const
-  KeyHelpTable: array[0..47] of TKeyHelp = (
+  KeyHelpTable: array[0..48] of TKeyHelp = (
     (Section: SEC_STARTUP; Key: KEY_OPEN_LAST_SESSION;
      Text: 'Not used any more: started without a file or folder, VersariteViewer shows this editor; "View images" opens the last session.'),
     (Section: SEC_STARTUP; Key: KEY_LAST_DIRECTORY;
@@ -1699,6 +1717,10 @@ const
      Text: 'The mouse resting this long (ms) at the top edge opens the preview strip (the '
        + 'folder''s images; a click opens one). Default 500; 0 = off (the mouse profile '
        + 'command TogglePreview still opens it).'),
+    (Section: SEC_MOUSE; Key: KEY_TUTOR_MODE;
+     Text: '1 = tutor mode (default): tap Alt twice and point at something - a popup says '
+       + 'what a click, double-click, the wheel or a drag does there, and the bottom line how '
+       + 'to change it. Alt again (or any other key): gone.' + LineEnding + '0 = off.'),
     (Section: SEC_VIEW; Key: KEY_OVERLAY_SOLID;
      Text: '0 = info and diagnostics lines straight over the image (default).' + LineEnding
        + '1 = on a solid black bar (easier to read on busy images).'),

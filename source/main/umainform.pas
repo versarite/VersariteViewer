@@ -167,6 +167,15 @@ type
     procedure FormShow(Sender: TObject);
   private
     FMView: TMView;
+    { Tutor mode by a double tap on Alt (Dec 7 2026, user: a single Alt
+      also came with switching windows). FAltDown: Alt is down (its
+      repeats are ignored); FAltClean: no other key since its press (and
+      not AltGr); FAltDownTick: its press; FAltTapTick: the end of the
+      last clean tap, 0 = none. }
+    FAltDown: Boolean;
+    FAltClean: Boolean;
+    FAltDownTick: QWord;
+    FAltTapTick: QWord;
     FView: TWinControl;          { the drawing surface, CPU or GPU }
     FQuitting: Boolean;          { a real exit: the close is not turned into a minimize }
     FCloseMinimizes: Boolean;    { [Window] CloseButtonMinimizes }
@@ -204,6 +213,9 @@ type
     FSlideShowItem: TMenuItem;   { Day 29: the slide show of this folder }
     { Follow Total Commander (Day 23): off / folder / folder and cursor. }
     FFollowItems: array[0..2] of TMenuItem;
+    { Dec 4 2026: no file manager chosen - "Use a file manager" (the
+      Lab's ini didn't know VV's choice, so its entries were missing). }
+    FChooseFMItem: TMenuItem;
     { Total Commander dir preview (1.1, testers): on / off. }
     FDirPreviewItem: TMenuItem;
     FCombineGifsItem: TMenuItem;    { 1.3: only side by side with Total Commander }
@@ -277,6 +289,7 @@ type
     procedure ReturnToEditor(AData: PtrInt);
     procedure HandleFormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HandleFormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure AltReset;
     procedure HandleEditorViewImages(Sender: TObject);
     procedure StartViewerFromEditor(const APath: string; APaste: Boolean = False);
     procedure HandleDropFiles(Sender: TObject; const FileNames: array of string);
@@ -335,6 +348,7 @@ type
     procedure HandleSortIconFolderClick(Sender: TObject);
     procedure HandleMakeIconMenuClick(Sender: TObject);
     procedure HandleSideBySideMenuClick(Sender: TObject);
+    procedure HandleChooseFMMenuClick(Sender: TObject);
     procedure HandleFilterPanelMenuClick(Sender: TObject);
     procedure HandleLockFiltersMenuClick(Sender: TObject);
     procedure HandleApplyFiltersMenuClick(Sender: TObject);
@@ -626,6 +640,23 @@ begin
   { No file manager chosen (DirManager=0, Day 40): its entries hidden. }
   FSideItem.Visible := FileManager <> nil;
   FPopupMenu.Items.Add(FSideItem);
+  { Instead, then (Dec 4 2026): one to choose, for the next start. }
+  FChooseFMItem := TMenuItem.Create(FPopupMenu);
+  FChooseFMItem.Caption := 'Use a file manager';
+  FChooseFMItem.Visible := FileManager = nil;
+  FPopupMenu.Items.Add(FChooseFMItem);
+  Item := TMenuItem.Create(FPopupMenu);
+  Item.Caption := 'Double Commander';
+  Item.Tag := dmDoubleCommander;
+  Item.OnClick := @HandleChooseFMMenuClick;
+  FChooseFMItem.Add(Item);
+  {$IFDEF WINDOWS}
+  Item := TMenuItem.Create(FPopupMenu);
+  Item.Caption := 'Total Commander';
+  Item.Tag := dmTotalCommander;
+  Item.OnClick := @HandleChooseFMMenuClick;
+  FChooseFMItem.Add(Item);
+  {$ENDIF}
   { Follow Total Commander: its folder, or also the image under its
     cursor (MView as its viewer). Tag = the mode. Bold (user). }
   Item := TMenuItem.Create(FPopupMenu);
@@ -1115,8 +1146,61 @@ begin
     FEditor.Busy := False;
 end;
 
-procedure TMainForm.HandleFormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+const
+  { A tap: Alt pressed and released alone, held no longer than this. }
+  AltTapMaxHoldMs = 400;
+  { A double tap: the second press this soon after the first release. }
+  AltDoubleTapMs = 450;
+
+procedure TMainForm.AltReset;
 begin
+  FAltDown := False;
+  FAltClean := False;
+  FAltTapTick := 0;
+end;
+
+procedure TMainForm.HandleFormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  NowMs: QWord;
+begin
+  { Tutor mode (Dec 4 2026, user; Dec 7 2026: a double tap on Alt, so
+    Alt+Tab and the like leave it alone). A double tap on Alt switches
+    it on; it stays on until Alt is pressed again, another key is pressed
+    (that key works as usual) or the window loses the focus. Not AltGr
+    (it comes with Ctrl: @, \, ...). }
+  if Assigned(FMView) then
+  begin
+    if (Key = VK_MENU) or (Key = VK_LMENU) or (Key = VK_RMENU) then
+    begin
+      Key := 0;
+      if FAltDown then
+        Exit;                      { held: the key's repeats }
+      NowMs := GetTickCount64;
+      FAltDown := True;
+      FAltDownTick := NowMs;
+      FAltClean := not (ssCtrl in Shift);
+      if FMView.TutorShown then
+      begin
+        { Alt again: off. This press starts no new double tap. }
+        FMView.TutorKey(False);
+        FAltClean := False;
+        FAltTapTick := 0;
+      end
+      else if FAltClean and (FAltTapTick <> 0)
+        and (NowMs - FAltTapTick <= AltDoubleTapMs) then
+      begin
+        FMView.TutorKey(True);
+        FAltClean := False;        { its release is not a tap }
+        FAltTapTick := 0;
+      end;
+      Exit;
+    end;
+    { Any other key: no tap (Alt+Tab, Alt+F4, AltGr's Ctrl ...). }
+    FAltClean := False;
+    FAltTapTick := 0;
+    if FMView.TutorShown then
+      FMView.TutorKey(False);
+  end;
   { Settings screen, Ctrl+V with an image (and no text) in the
     clipboard: the viewer opens with it (Day 21, user). Text is pasted
     into the editor as usual. }
@@ -1147,6 +1231,21 @@ end;
 
 procedure TMainForm.HandleFormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if Assigned(FMView) and ((Key = VK_MENU) or (Key = VK_LMENU) or (Key = VK_RMENU)) then
+  begin
+    { The end of a tap: the first of a double tap when Alt was alone
+      and short. The tutor stays as it is (Dec 7 2026). }
+    if FAltDown and FAltClean and (GetTickCount64 - FAltDownTick <= AltTapMaxHoldMs) then
+      FAltTapTick := GetTickCount64
+    else
+      FAltTapTick := 0;
+    FAltDown := False;
+    FAltClean := False;
+    { Windows: Alt released alone would otherwise put the window into
+      its (invisible) menu mode, taking the next key. }
+    Key := 0;
+    Exit;
+  end;
   if Key = VK_ESCAPE then
     FEscHeld := False;
 end;
@@ -1577,7 +1676,11 @@ begin
   if Assigned(ViewInput) then
     ViewInput.FocusLost;
   if Assigned(FMView) then
+  begin
     FMView.SortPanelMouseGone;
+    FMView.TutorKey(False);   { Alt's release goes to the other program }
+  end;
+  AltReset;                   { no half tap survives (Alt+Tab) }
 end;
 
 procedure TMainForm.HandleCommand(Sender: TObject; ACommand: TCommand;
@@ -3013,6 +3116,27 @@ begin
 end;
 
 { ---- Side by side with Total Commander (Phase G, user) ---- }
+
+{ "Use a file manager" (Dec 4 2026): the choice into this program's ini;
+  the menu, the corner button and the connection come with the next
+  start. }
+procedure TMainForm.HandleChooseFMMenuClick(Sender: TObject);
+var
+  FMTitle: string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  FMView.Config.SetDirManager(TMenuItem(Sender).Tag);
+  FMView.Config.Save;
+  if TMenuItem(Sender).Tag = dmTotalCommander then
+    FMTitle := 'Total Commander'
+  else
+    FMTitle := 'Double Commander';
+  FChooseFMItem.Caption := 'Use a file manager  (' + FMTitle + ' from the next start)';
+  FMView.ShowNote(FMTitle + ' chosen: restart ' + EditionTitle + ' to work with it.   Its program: '
+    + ExtractFileName(EditionIniFileName) + ', [FileManager] '
+    + StringReplace(FMTitle, ' ', '', [rfReplaceAll]) + '= (if it isn''t found)', 9000);
+end;
 
 procedure TMainForm.HandleSideBySideMenuClick(Sender: TObject);
 begin

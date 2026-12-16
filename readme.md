@@ -117,7 +117,7 @@ The full list: [release notes 1.4](docs/release_notes_v1.4.0.md).
   card (OpenGL: turning, tilting and every slider at once, as fluid as a dedicated STL viewer,
   sharp at any zoom; in software where there is no suitable OpenGL) - a light model on a dark
   background, the build plate as a grid, the axes, the triangles' edges. The info line gives the
-  number of triangles and the size. A **drag with the left button turns and tilts the model**;
+  number of triangles and the size. A **drag with the left button turns and tilts the model**, **Ctrl + left drag moves (pans) it**;
   the **rotate mode turns it** (wheel; R a quarter turn), zoom zooms. While a model is shown the
   **filter panel** (left) has its controls below Auto / Reset all - boxes and sliders, no buttons:
   **Section** (cut by a plane, the cut face shown closed), **Flip side**, **Plane X / Y** (tilt),

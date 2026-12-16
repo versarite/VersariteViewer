@@ -84,7 +84,7 @@ uses
 
 const
   SortSection = 'Sort';
-  MaxSortSlots = 64;
+  MaxSortSlots = 256;   { Dec 15 2026 (user): was 64 }
   MaxSortLists = 99;
   ListSectionPrefix = 'DirList';
   { [Sort] List: the folder list shown (1-based). }

@@ -169,6 +169,12 @@ type
       reaches the sort panel's edge. }
     function HandleMouse(AView: TObject; AKind: TOverlayMouseKind; AButton: TOverlayButton;
       AX, AY, AWheel: Integer): Boolean; virtual;
+    { Tutor mode (Dec 4 2026): what the mouse does with this layer at
+      AX, AY (view pixels) right now, '' = nothing (not this layer's
+      business there). First line: the title; each further line one
+      gesture and what it does, separated by a Tab ('Left click'#9'sets
+      the start'); a line without a Tab is a note. }
+    function TutorText(AView: TObject; AX, AY: Integer): string; virtual;
     { "Apply filters to a copy" (Day 26, user: the measurement goes into
       the copy too): True if the layer has something to draw into a copy
       of AImageName (the name the image is shown under). }
@@ -528,6 +534,11 @@ function TOverlayLayer.HandleMouse(AView: TObject; AKind: TOverlayMouseKind;
   AButton: TOverlayButton; AX, AY, AWheel: Integer): Boolean;
 begin
   Result := False;
+end;
+
+function TOverlayLayer.TutorText(AView: TObject; AX, AY: Integer): string;
+begin
+  Result := '';
 end;
 
 function TOverlayLayer.CanBurnIn(const AImageName: string): Boolean;

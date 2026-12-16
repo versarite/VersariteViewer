@@ -78,7 +78,7 @@ type
     FSortMode: TSortMode;
     FSortedSeed: LongWord;       { RandomSortSeed of the last Sort (Day 27) }
     FVideoCount: Integer;        { videos in the folder (not listed; Day 24) }
-    FContainers: array of string; { container files (.lif) in the folder (M2c) }
+    FContainers: array of string; { container files (.lif, .nd2) in the folder (M2c) }
 
     procedure SetSortMode(AMode: TSortMode);
     function CompareEntries(const A, B: TImageEntry): Integer;
@@ -103,16 +103,14 @@ type
     procedure EndFill;
     { A video was found while filling (counted, not listed). }
     procedure AddVideo;
-    { A container file (.lif, an edition's reader; M2c) in the folder:
-      not an image, listed apart for the side panel. Kept in natural
-      name order. }
-    procedure AddContainer(const AFileName: string);
-    { A container's images, listed with the folder's own (user, Day 25:
-      a .lif is a one-time folder, not a folder of the tree). }
+    { A container file (.lif, .nd2: an edition's reader; M2c) in the
+      folder: one item of the list, at its place (Dec 4 2026: shown as
+      its first image), and in the container list for the side panel
+      (natural name order). }
+    procedure AddContainer(const AFileName: string; ASize: Int64; AModified: TDateTime);
+    { A container's own images: the list of an opened container (Scan
+      of a container file). }
     procedure AddContainerEntries(const AFile: string);
-    { The first of container AFile's images in the list's order; -1 if
-      none is listed. }
-    function FirstOfContainer(const AFile: string): Integer;
     function ContainerCount: Integer;
     function Container(AIndex: Integer): string;
 
@@ -170,10 +168,11 @@ begin
   FContainers := nil;
 end;
 
-procedure TDirectoryImages.AddContainer(const AFileName: string);
+procedure TDirectoryImages.AddContainer(const AFileName: string; ASize: Int64; AModified: TDateTime);
 begin
   SetLength(FContainers, Length(FContainers) + 1);
   FContainers[High(FContainers)] := AFileName;
+  AddEntry(AFileName, ASize, AModified);
 end;
 
 { A container's images (virtual names) as images of this folder, with
@@ -189,18 +188,6 @@ begin
   if ListContainer(AFile, Names, Size, Time) then
     for I := 0 to High(Names) do
       AddEntry(Names[I], Size, Time);
-end;
-
-function TDirectoryImages.FirstOfContainer(const AFile: string): Integer;
-var
-  Prefix: string;
-  I: Integer;
-begin
-  Prefix := AFile + ContainerSeparator;
-  for I := 0 to FCount - 1 do
-    if SameText(Copy(FEntries[I].FileName, 1, Length(Prefix)), Prefix) then
-      Exit(I);
-  Result := -1;
 end;
 
 function TDirectoryImages.ContainerCount: Integer;
@@ -241,6 +228,13 @@ begin
   FDirectory := ExcludeTrailingPathDelimiter(ADirectory);
   if FDirectory = '' then
     Exit;
+  { An opened container (Dec 4 2026): its own images, nothing else. }
+  if IsContainerName(FDirectory) then
+  begin
+    AddContainerEntries(FDirectory);
+    Sort;
+    Exit;
+  end;
 
   Prefix := IncludeTrailingPathDelimiter(FDirectory);
   if FindFirst(Prefix + '*', faAnyFile, SearchRec) = 0 then
@@ -263,11 +257,11 @@ begin
           Inc(FVideoCount)
         else if ((SearchRec.Attr and faDirectory) = 0) and IsContainerName(SearchRec.Name) then
         begin
-          { A container (never in MView: no reader; user, Day 25): a
-            one-time folder - its images with the folder's own, at its
-            place; and in the container list (the side panel). }
-          AddContainer(Prefix + SearchRec.Name);
-          AddContainerEntries(Prefix + SearchRec.Name);
+          { A container (never in MView: no reader; user, Day 25): one
+            item at its place, and in the container list (the side
+            panel); its images when it is opened (Dec 4 2026). }
+          AddContainer(Prefix + SearchRec.Name, SearchRec.Size,
+            FileDateToDateTime(SearchRec.Time));
         end;
       until FindNext(SearchRec) <> 0;
     finally

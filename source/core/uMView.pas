@@ -281,6 +281,7 @@ uses
   uStlModel,
   uStlPanel,
   uGifJoin,
+  uTutorView,    { tutor mode (Dec 4 2026) }
   uExtensions;   { TBurnInMap (1.1: the figure source) }
 
 type
@@ -439,6 +440,22 @@ type
     FSkipCount: Integer;
     FSkipStartFile: string;
 
+    { Files deleted or moved by another program (Dec 15 2026, user: DC /
+      TC deletes left "not found" entries). No watching: a file found
+      missing when it is loaded is dropped from the lists, the step goes
+      on, and the folders are scanned again once, in the background.
+      FMissingCount: dropped since the last refresh; FMissingRescan: a
+      refresh asked for and its tree not back yet (FMissingRescanMs: when);
+      FQuietRescan: that refresh's start is still to come (no "opening"
+      message, the current image stays). }
+    FMissingCount: Integer;
+    { "Make icon from this image" (Dec 15 2026): the folder (on disk) the
+      icon being written is for; its buttons take it (HandleIconWritten). }
+    FIconForFolder: string;
+    FMissingRescan: Boolean;
+    FMissingRescanMs: Double;
+    FQuietRescan: Boolean;
+
     FOnExitRequest: TNotifyEvent;
     FOnToggleFullscreen: TNotifyEvent;
     FOnSettingsRequest: TNotifyEvent;
@@ -526,6 +543,7 @@ type
       the one the wheel is in (transient, Day 25; '' = none), the
       thumbnail maker and its results (virtual name -> TThumbPair). }
     FPanelContainer: string;
+    FPanelFolderList: string;     { the folder's containers shown (Dec 4 2026) }
     FThumbs: TContainerThumbs;
     FThumbCache: TStringList;
     { The stack whose frames the panel lists (Day 26; '' = the .lif's
@@ -669,6 +687,15 @@ type
       never pulled back). Primed: the first answer is only noted.
       1.4: asked through the file manager (uFileManager.FileManager). }
     FFollowMode: Integer;        { 0 off, 1 folder, 2 folder and cursor }
+    { Tutor mode (Dec 4 2026, user): on after a double tap on Alt. FTutorText: what the popup
+      shows (drawn again only when it changes); the pictures are ours. }
+    FTutorOn: Boolean;
+    FTutorText: string;
+    FTutorPopup: TBGRABitmap;
+    FTutorBar: TBGRABitmap;
+    FTutorBarWidth: Integer;
+    FTutorVersion: Cardinal;
+    FTutorX, FTutorY: Integer;
     FFollowFolder: string;
     FFollowFile: string;
     FFollowPrimed: Boolean;
@@ -834,6 +861,8 @@ type
     function StopGifJoin(AWait: Boolean): Boolean;
     function AnimationDelay(AIndex: Integer): Integer;
     procedure SkipBadImage;
+    procedure HandleMissingFile(const AFileName: string);
+    procedure MissingRescan(AData: PtrInt);
     procedure Navigate(ACommand: TCommand);
     procedure HandleImageReady(const AImage: IDecodedImage);
     procedure HandleTreeReady(ATree: TDirectoryTree; AGeneration: Cardinal);
@@ -884,6 +913,7 @@ type
     function PanelSlotMissing(ASlot: Integer): Boolean;
     { Containers in the side panel (M2c). }
     procedure RefreshPanelContainers;
+    procedure LeaveContainerInView;
     procedure EnterContainer(AIndex: Integer);
     procedure EnterFrames(const AStack: string);
     procedure ShowContainerFrame(AEntry: Integer);
@@ -966,6 +996,11 @@ type
       out AImageName, ASourceName, AFolder, AError: string; out AQuick: Boolean): Boolean;
     function HandleFilterMouse(AKind: TOverlayMouseKind; AButton: TOverlayButton;
       AX, AY, AWheel: Integer; AButtonDown, ADouble: Boolean): Boolean;
+    { Tutor mode (Dec 4 2026). }
+    function TutorInfoAt(AX, AY: Integer): TTutorInfo;
+    procedure TutorImageInfo(var AInfo: TTutorInfo; AX, AY: Integer);
+    procedure TutorUpdate(AX, AY: Integer);
+    procedure TutorPlace;
   public
     constructor Create;
     destructor Destroy; override;
@@ -1103,6 +1138,11 @@ type
     function SortPanelHit(AX, AY: Integer): TPanelHit;
     { The window lost the focus / the mouse left: no hover, no edge timer. }
     procedure SortPanelMouseGone;
+    { Tutor mode (Dec 4 2026): on (ADown; Dec 7 2026: the form saw a
+      double tap on Alt) or off (Alt again, another key, the focus gone).
+      Nothing with [Mouse] TutorMode=0. }
+    procedure TutorKey(ADown: Boolean);
+    property TutorShown: Boolean read FTutorOn;
     { A note in the info line (the main form's window actions). }
     procedure ShowNote(const AText: string; ADurationMs: Double);
     { "Combine GIFs" (1.3, user; the menu, side by side with Total
@@ -1432,6 +1472,14 @@ destructor TMView.Destroy;
 begin
   { A coalesced filter drag still queued (1.4). }
   Application.RemoveAsyncCalls(Self);
+  { Tutor mode's pictures (Dec 4 2026): the renderer lets go first. }
+  if Assigned(FRenderer) then
+  begin
+    FRenderer.SetTutorPopup(nil, 0, 0, 0);
+    FRenderer.SetTutorBar(nil, 0, 0, 0);
+  end;
+  FreeAndNil(FTutorPopup);
+  FreeAndNil(FTutorBar);
   { Settings first: if a worker hangs in the shutdown below, the
     watchdog may end the process (uWatchdog), and they are saved. Not
     again after BeginClose: the settings screen may have saved since. }
@@ -1816,7 +1864,7 @@ begin
     { No last session (the settings editor's "View images" on a new
       installation). }
     FOpenFlat := False;
-    ShowMessageText(NoStartMessage);
+    ShowMessageText(EditionText(NoStartMessage));
   end;
 end;
 
@@ -1882,7 +1930,8 @@ begin
   FScanGeneration := FScanner.Request(APath, ASelectFile, Recurse, FUrgentScan);
   FUrgentScan := False;
 
-  ShowStatus('opening ' + APath + ' ...', 0);
+  if not FQuietRescan then
+    ShowStatus('opening ' + APath + ' ...', 0);
   if not FNavigator.HasCurrentImage then
   begin
     FRenderer.SetMessage('Opening   ' + APath + '  ...');
@@ -1895,7 +1944,8 @@ end;
 procedure TMView.HandleStartReady(AStart: TScanStart);
 var
   I: Integer;
-  FromFollow: Boolean;
+  FromFollow, Quiet: Boolean;
+  QuietFile: string;
 begin
   try
     if AStart.Generation <> FScanGeneration then
@@ -1905,6 +1955,13 @@ begin
     FromFollow := FFollowOpening;
     FFollowOpening := False;
     ShowStatus('', 0);
+    { The background refresh after a missing file (Dec 15 2026): the
+      image on screen now stays (the user may have stepped on meanwhile). }
+    Quiet := FQuietRescan;
+    FQuietRescan := False;
+    QuietFile := '';
+    if Quiet then
+      QuietFile := FNavigator.CurrentFileName;
     if not AStart.Found then
     begin
       FClimbing := False;
@@ -1927,6 +1984,16 @@ begin
 
     FNavigator.OpenListed(AStart.Root, AStart.TargetDirectory, AStart.Listing,
       AStart.TargetFile);
+    if Quiet then
+    begin
+      if QuietFile <> '' then
+        FNavigator.SelectFile(QuietFile);
+      if FMissingCount = 1 then
+        ShowStatus('folder refreshed (1 missing file dropped)', 5000)
+      else
+        ShowStatus(Format('folder refreshed (%d missing files dropped)', [FMissingCount]), 5000);
+      FMissingCount := 0;
+    end;
     if FNotFound <> '' then
     begin
       ShowStatus('not found: ' + FNotFound + '   - browsing ' + AStart.Root + ' instead', 8000);
@@ -2672,6 +2739,60 @@ begin
   end;
 end;
 
+{ A file found missing when it was loaded (Dec 15 2026, user): deleted
+  or moved by another program (Double Commander, Total Commander, ...).
+  No folder watching, no repeated scans: the file leaves the lists and
+  the cache, the current image moves on in the direction of the last
+  step, a message says so, and the folders are scanned again once in the
+  background (more missing files meanwhile join that refresh). }
+procedure TMView.HandleMissingFile(const AFileName: string);
+var
+  WasCurrent: Boolean;
+begin
+  FCache.DropFile(AFileName);
+  WasCurrent := (not FShowingPaste) and SameText(AFileName, FNavigator.CurrentFileName);
+  if WasCurrent then
+    StopAnimation;
+  FNavigator.RemoveFile(AFileName);
+  { RemoveFile lands on the one after it: going backwards, the one before. }
+  if WasCurrent and (FLastStep = cmdPreviousImage) and FNavigator.HasCurrentImage then
+    FNavigator.PreviousImage;
+  Inc(FMissingCount);
+  ShowStatus('missing: ' + ExtractFileName(AFileName)
+    + '  (deleted or moved by another program?) - skipped, the folder is being refreshed', 6000);
+  { One refresh at a time; a lost one (no tree after 30 s) may be asked again. }
+  if (not FMissingRescan) or (NowMs - FMissingRescanMs > 30000) then
+  begin
+    FMissingRescan := True;
+    FMissingRescanMs := NowMs;
+    { Not from inside the scheduler's delivery: next time round. }
+    Application.QueueAsyncCall(@MissingRescan, 0);
+  end;
+  if WasCurrent then
+    ShowCurrent
+  else
+  begin
+    UpdateWanted;
+    UpdateInfo;
+    Refresh;
+  end;
+end;
+
+{ The background refresh (cmdRescan, quietly): the cache is kept, the
+  image on screen stays. }
+procedure TMView.MissingRescan(AData: PtrInt);
+begin
+  { Shutting down (Shutdown has unhooked the scanner), a pasted image, nothing open. }
+  if (FScanner = nil) or not Assigned(FScanner.OnStartReady) or FShowingPaste
+    or (FNavigator.RootDirectory = '') then
+  begin
+    FMissingRescan := False;
+    Exit;
+  end;
+  FQuietRescan := True;
+  OpenMedia(FNavigator.RootDirectory, FNavigator.CurrentFileName, True);
+end;
+
 { True if AImage holds the original's pixels (not a screen-size decode). }
 function IsFullSize(const AImage: IDecodedImage): Boolean;
 begin
@@ -2690,6 +2811,14 @@ begin
     not an error of the file, nothing kept; asked for again later. }
   if AImage.IsError and (AImage.ErrorMessage = DriveSkippedMessage) then
     Exit;
+
+  { The file is gone (deleted / moved by another program, Dec 15 2026):
+    out of the lists, on to the next one, the folders refreshed. }
+  if AImage.IsError and (AImage.ErrorMessage = FileNotFoundMessage) then
+  begin
+    HandleMissingFile(AImage.Key.FileName);
+    Exit;
+  end;
 
   { A preview request for a file without a thumbnail: not an error of
     the file, just "don't ask again". The Screen decode follows. }
@@ -2781,6 +2910,8 @@ begin
     ATree.Free;   { from an older request }
     Exit;
   end;
+  { Every folder listed afresh: the next missing file may ask again. }
+  FMissingRescan := False;
 
   { Climbing out of a folder without images (1.1): the step goes on from
     that folder's place in the new tree. Not shown in between: SetTree
@@ -3112,7 +3243,9 @@ begin
         (user, 1.3): the drag turns it, as in the STL viewer. }
       if FEditMode then
         Exit
-      else if FStlActive then
+      { Ctrl + left drag (Dec 7 2026, user): moves the model's picture
+        (pan), as for an image. }
+      else if FStlActive and (GetKeyState(VK_CONTROL) >= 0) then
         StlOrbit(AArgs.X, AArgs.Y)
       else
         FRenderer.PanBy(AArgs.X, AArgs.Y);
@@ -3124,10 +3257,15 @@ begin
         FRenderer.RotateBy(AArgs.Value);
 
     cmdToggleFit:
+      { A container's item (Dec 4 2026): the double-click opens it (its
+        small first image needs no 100 %). }
+      if FNavigator.HasCurrentImage and not FShowingPaste
+        and IsContainerName(FNavigator.CurrentFileName) then
+        OpenMedia(FNavigator.CurrentFileName)
       { 100 % centred in the window, not at the mouse (user, Day 23: a
         small image went to the top left corner, a large one was hard
         to find). }
-      if FRenderer.IsFitView then
+      else if FRenderer.IsFitView then
       begin
         FRenderer.OriginalSize;
         AllowFull;
@@ -3969,6 +4107,13 @@ begin
     Exit;
   end;
   Root := ExcludeTrailingPathDelimiter(FNavigator.RootDirectory);
+  { Inside an opened container (Dec 4 2026): out to its folder, on its
+    item. }
+  if IsContainerName(Root) then
+  begin
+    LeaveContainerInView;
+    Exit;
+  end;
   { Nothing open (a folder that wasn't found, 1.3): up from there. }
   if Root = '' then
     Root := ExcludeTrailingPathDelimiter(FRequested);
@@ -5462,6 +5607,10 @@ begin
     Auto for every image re-levels then (Day 26). }
   { The aiming loupe sees every mouse event over the view (Day 28). }
   AimMouse(AKind, AX, AY);
+  { Tutor mode (Dec 4 2026): the popup follows the mouse; the mouse
+    still works as usual. }
+  if FTutorOn and (AKind = omMove) then
+    TutorUpdate(AX, AY);
   if (AKind = omUp) and FSelDragging then
   begin
     FSelDragging := False;
@@ -5663,14 +5812,23 @@ begin
       UndoLast;
 
     { Containers (M2c; never in MView). }
+    { A double-click opens it in the view, left or right (Dec 4 2026,
+      user: nothing is moved or copied into a container, so the right
+      double-click's "move" is free here); the open one lists its
+      images again. }
     ppContainer:
       if AButton = obMiddle then
         OpenContainerInView(AHit.Slot)
       else if (AButton in [obLeft, obRight]) and SecondSlotClick(-1000 - AHit.Slot, AButton) then
-        EnterContainer(AHit.Slot)
+      begin
+        if SameText(FPanel.Container(AHit.Slot).Path, FPanelContainer) then
+          EnterContainer(AHit.Slot)
+        else
+          OpenContainerInView(AHit.Slot);
+      end
       else if AButton in [obLeft, obRight] then
       begin
-        FPanel.FooterText := 'double-click: list its images';
+        FPanel.FooterText := 'double-click: open it';
         UpdatePanel;
       end;
 
@@ -5680,11 +5838,13 @@ begin
     ppBack:
       if AButton = obLeft then
       begin
-        { From a stack's frames back to its .lif's images (Day 26). }
+        { From a stack's frames back to its .lif's images (Day 26); from
+          a container's images back to its folder, on its item (Dec 4
+          2026). }
         if (FFramesOf <> '') and (FPanel.ContainerCount > 0) then
           EnterContainer(0)
         else
-          LeaveContainer;
+          LeaveContainerInView;
       end;
 
     ppEntry:
@@ -6807,6 +6967,420 @@ begin
   Result := FPanel.HitTest(AX, AY);
 end;
 
+{ ---- Tutor mode (Dec 4 2026, user) -----------------------------------
+
+  A double tap on Alt (Dec 7 2026; was: Alt held, which also came with
+  switching windows): a popup beside the mouse says what the mouse does
+  there, and a white line at the bottom (instead of the info line) says
+  "TUTOR MODE" and how to change the assignments. Alt again, another
+  key or the focus gone: off. The mouse works as usual meanwhile.
+  [Mouse] TutorMode=0: never. The taps are counted in TMainForm. }
+
+const
+  TutorLead = 'TUTOR MODE';
+
+procedure TMView.TutorKey(ADown: Boolean);
+var
+  P: TPoint;
+begin
+  if ADown then
+  begin
+    if FTutorOn or not FConfig.TutorMode or (FSurface = nil) then
+      Exit;
+    FTutorOn := True;
+    FTutorText := #0;              { drawn anew }
+    FTutorBarWidth := -1;
+    FRenderer.TutorOn := True;
+    P := FSurface.ScreenToClient(Mouse.CursorPos);
+    TutorUpdate(P.X, P.Y);
+  end
+  else
+  begin
+    if not FTutorOn then
+      Exit;
+    FTutorOn := False;
+    FRenderer.TutorOn := False;
+    FRenderer.SetTutorPopup(nil, 0, 0, 0);
+    FRenderer.SetTutorBar(nil, 0, 0, 0);
+    FreeAndNil(FTutorPopup);
+    FreeAndNil(FTutorBar);
+    FTutorText := '';
+    UpdateInfo;
+    Refresh;
+  end;
+end;
+
+{ The popup beside the mouse (below right; left / above where there is
+  no room), clear of the bottom line. }
+procedure TMView.TutorPlace;
+var
+  W, H, Gap, Bottom, X, Y: Integer;
+begin
+  if (FTutorPopup = nil) or (FSurface = nil) then
+    Exit;
+  W := FSurface.ClientWidth;
+  H := FSurface.ClientHeight;
+  Gap := Round(20 * Max(1.0, FPanelScale));
+  Bottom := H;
+  if FTutorBar <> nil then
+    Dec(Bottom, FTutorBar.Height);
+  X := FTutorX + Gap;
+  if X + FTutorPopup.Width > W then
+    X := FTutorX - Gap - FTutorPopup.Width;
+  Y := FTutorY + Gap;
+  if Y + FTutorPopup.Height > Bottom then
+    Y := FTutorY - Gap div 2 - FTutorPopup.Height;
+  X := Max(0, Min(X, W - FTutorPopup.Width));
+  Y := Max(0, Min(Y, Bottom - FTutorPopup.Height));
+  FRenderer.SetTutorPopup(FTutorPopup, X, Y, FTutorVersion);
+end;
+
+procedure TMView.TutorUpdate(AX, AY: Integer);
+var
+  Info: TTutorInfo;
+  Text, Ini: string;
+  W: Integer;
+begin
+  if not FTutorOn or (FSurface = nil) then
+    Exit;
+  FTutorX := AX;
+  FTutorY := AY;
+  { The bottom line: anew when the width changes. }
+  W := Max(1, FSurface.ClientWidth - FRenderer.BadgeRoom);
+  { Not over the open sort panel: its bottom line (undo) stays seen. }
+  if Assigned(FPanel) and FPanel.Visible and (FPanel.PanelLeft > 0) then
+    W := Max(1, Min(W, FPanel.PanelLeft));
+  if W <> FTutorBarWidth then
+  begin
+    FTutorBarWidth := W;
+    FreeAndNil(FTutorBar);
+    Ini := ExtractFileName(EditionIniFileName);
+    FTutorBar := MakeTutorBar(W, FPanelScale, TutorLead,
+      'Point at something.   Alt: off.   Change what the mouse and the keys do in the picture: '
+      + 'Esc (settings screen), tab "Mouse & keys".   Panels and buttons work as shown.   '
+      + 'Off: [Mouse] TutorMode=0 in ' + Ini);
+    Inc(FTutorVersion);
+    FRenderer.SetTutorBar(FTutorBar, 0, FSurface.ClientHeight - FTutorBar.Height, FTutorVersion);
+    FTutorText := #0;
+  end;
+  Info := TutorInfoAt(AX, AY);
+  Text := TutorInfoText(Info);
+  if Text <> FTutorText then
+  begin
+    FTutorText := Text;
+    FreeAndNil(FTutorPopup);
+    FTutorPopup := MakeTutorPopup(Info, FPanelScale,
+      Max(Round(320 * Max(1.0, FPanelScale)), FSurface.ClientWidth * 3 div 4));
+    Inc(FTutorVersion);
+  end;
+  if FTutorPopup = nil then
+    FRenderer.SetTutorPopup(nil, 0, 0, 0)
+  else
+    TutorPlace;
+  Refresh;
+end;
+
+function TMView.TutorInfoAt(AX, AY: Integer): TTutorInfo;
+var
+  Ph: TPanelHit;
+  Fh: TFilterHit;
+  Section: TPanelSection;
+  LocalRow, I: Integer;
+  Text, Name: string;
+  OverPanel: Boolean;
+begin
+  TutorClear(Result);
+  OverPanel := Assigned(FPanel) and FPanel.Visible and FPanel.Contains(AX, AY);
+
+  { The corner button (following the file manager). }
+  if FRenderer.BadgeHit(AX, AY) and not OverPanel then
+  begin
+    Result.Title := 'Corner button: following ' + FMName;
+    TutorAdd(Result, 'Left click', 'following: off / its folder / its folder and cursor');
+    TutorAdd(Result, 'Right double-click', 'side by side again (both windows back to the halves)');
+    TutorAdd(Result, 'Right click', 'the menu');
+    Exit;
+  end;
+
+  { The preview strip (top). }
+  if Assigned(FStrip) and FStrip.Visible and FStrip.Contains(AX, AY) then
+  begin
+    Result.Title := 'Preview strip: this folder''s images';
+    TutorAdd(Result, 'Left click', 'show this image');
+    TutorAdd(Result, 'Wheel', 'scroll the strip');
+    TutorNote(Result, 'Opens when the mouse rests at the top edge.');
+    Exit;
+  end;
+
+  { The filter panel (left). }
+  if Assigned(FFilterPanel) and FFilterPanel.Visible and FFilterPanel.Contains(AX, AY) then
+  begin
+    Fh := FFilterPanel.HitTest(AX, AY);
+    case Fh.Part of
+      fpRow:
+        begin
+          Result.Title := 'Filter: ' + FilterName(Fh.Kind);
+          if IsToggleFilter(Fh.Kind) then
+            TutorAdd(Result, 'Left click', 'on / off')
+          else
+          begin
+            TutorAdd(Result, 'Left drag', 'along the bar: more / less');
+            TutorAdd(Result, 'Wheel', 'a step (up = more)');
+            TutorAdd(Result, 'Left double-click', 'back to neutral');
+          end;
+        end;
+      fpAuto:
+        begin
+          Result.Title := 'Auto levels';
+          TutorAdd(Result, 'Left click', 'once, for this image');
+          TutorAdd(Result, 'Left double-click', 'for every image: on / off');
+        end;
+      fpReset:
+        begin
+          Result.Title := 'Reset all';
+          TutorAdd(Result, 'Left click', 'every filter back to neutral');
+        end;
+      fpLock:
+        begin
+          Result.Title := 'Lock';
+          TutorAdd(Result, 'Left click', 'keep the filters for the next images: on / off');
+        end;
+      fpPin:
+        begin
+          Result.Title := 'Pin';
+          TutorAdd(Result, 'Left click', 'the panel stays open / closes when the mouse leaves');
+        end;
+      fpExtra:
+        if PanelSectionAt(Fh.Extra, Section, LocalRow) then
+        begin
+          Text := '';
+          try
+            Text := Section.Hint(LocalRow);
+            case Section.RowKind(LocalRow) of
+              srkSlider:
+                begin
+                  TutorAdd(Result, 'Left drag', 'along the bar');
+                  TutorAdd(Result, 'Wheel', 'a step');
+                  TutorAdd(Result, 'Left double-click', 'back to its start value');
+                end;
+              srkToggle:
+                TutorAdd(Result, 'Left click', 'on / off');
+            else
+              TutorAdd(Result, 'Click', 'do it');
+            end;
+          except
+          end;
+          if Text = '' then
+            Text := 'Panel row';
+          Result.Title := Text;
+        end;
+    end;
+    if Result.Title = '' then
+    begin
+      Result.Title := 'Filter panel';
+      TutorNote(Result, 'Only the picture on screen changes, never the file.');
+    end;
+    TutorNote(Result, 'Opens when the mouse rests at the left edge.');
+    Exit;
+  end;
+
+  { The magnifier. }
+  if FRenderer.Lens.Active and not OverPanel then
+  begin
+    Result.Title := 'Magnifier';
+    if FRenderer.Lens.Locked then
+      TutorAdd(Result, 'Wheel click', 'follow the mouse again')
+    else
+    begin
+      TutorAdd(Result, 'Left drag', 'sideways: magnification,  up / down: size');
+      TutorAdd(Result, 'Wheel', 'sharpening (three steps)');
+      TutorAdd(Result, 'Wheel click', 'leave it here (locked)');
+    end;
+    TutorAdd(Result, 'Right click', 'the menu (Magnifier: off)');
+    Exit;
+  end;
+
+  { The edition's layers (measuring, scale bar, labels). }
+  if not OverPanel then
+    for I := 0 to OverlayLayerCount - 1 do
+    begin
+      try
+        Text := OverlayLayer(I).TutorText(FRenderer, AX, AY);
+      except
+        Text := '';
+      end;
+      if Text <> '' then
+      begin
+        Result := TutorInfoFromText(Text);
+        Exit;
+      end;
+    end;
+
+  { The sort panel (right). }
+  if OverPanel then
+  begin
+    Ph := FPanel.HitTest(AX, AY);
+    case Ph.Part of
+      ppSlot:
+        begin
+          Name := '';
+          if (Ph.Slot >= 0) and (Ph.Slot < FConfig.SortFolders.Count) then
+            Name := FConfig.SortFolders.Slot(Ph.Slot).Name;
+          Result.Title := 'Sort button ' + Name;
+          TutorAdd(Result, 'Left double-click', 'copy the image into its folder');
+          TutorAdd(Result, 'Right double-click', 'move the image there');
+          TutorAdd(Result, 'Wheel click', 'go to its folder');
+          TutorAdd(Result, 'Swipe sideways', 'go to its folder');
+          TutorAdd(Result, 'Wheel', 'scroll the list');
+        end;
+      ppSlotMenu:
+        begin
+          Result.Title := 'This button''s menu';
+          TutorAdd(Result, 'Click', 'its folder, name, place in the list ...');
+        end;
+      ppAdd:
+        begin
+          Result.Title := 'Add a sort button';
+          TutorAdd(Result, 'Click', 'choose a folder for a new button');
+        end;
+      ppPin:
+        begin
+          Result.Title := 'Pin';
+          TutorAdd(Result, 'Click', 'the panel stays open / closes after each action');
+        end;
+      ppFooter:
+        begin
+          Result.Title := 'Bottom line';
+          TutorAdd(Result, 'Click', 'undo the last copy / move / delete');
+        end;
+      ppContainer:
+        begin
+          Name := '';
+          if (Ph.Slot >= 0) and (Ph.Slot < FPanel.ContainerCount) then
+            Name := FPanel.Container(Ph.Slot).Name;
+          Result.Title := 'Container ' + Name;
+          TutorAdd(Result, 'Double-click', 'open it (left or right)');
+          TutorAdd(Result, 'Wheel click', 'open it');
+          TutorAdd(Result, 'Swipe sideways', 'open it');
+        end;
+      ppBack:
+        begin
+          Result.Title := 'Back';
+          TutorAdd(Result, 'Left click', 'back to the folder (or to the stack''s file)');
+        end;
+      ppEntry:
+        begin
+          Result.Title := 'Image in the container';
+          if (FFramesOf = '') and (Ph.Slot >= 0) and (Ph.Slot < FPanel.EntryCount)
+            and (FPanel.Entry(Ph.Slot).Frames > 1) then
+          begin
+            Result.Title := 'Stack ' + FPanel.Entry(Ph.Slot).Name;
+            TutorAdd(Result, 'Left click', 'show its projection');
+            TutorAdd(Result, 'Left double-click', 'list its frames');
+            TutorAdd(Result, 'Right double-click', 'play it / stop');
+          end
+          else if FFramesOf <> '' then
+          begin
+            Result.Title := 'Frame of the stack';
+            TutorAdd(Result, 'Left click', 'show this frame');
+            TutorAdd(Result, 'Right double-click', 'play the stack / stop');
+          end
+          else
+            TutorAdd(Result, 'Left click', 'show it');
+          TutorAdd(Result, 'Wheel', 'scroll the list');
+        end;
+      ppListPrev, ppListNext:
+        begin
+          Result.Title := 'Folder lists';
+          TutorAdd(Result, 'Click', 'the previous / next list of sort buttons');
+        end;
+      ppTitle:
+        begin
+          Result.Title := 'List title';
+          TutorAdd(Result, 'Left double-click', 'dynamic sorting on / off (used folders go up)');
+        end;
+    else
+      begin
+        Result.Title := 'Sort panel';
+        TutorAdd(Result, 'Wheel', 'scroll the list');
+      end;
+    end;
+    TutorNote(Result, 'Opens when the mouse rests at the right edge.');
+    Exit;
+  end;
+
+  TutorImageInfo(Result, AX, AY);
+end;
+
+{ The picture itself: what the mouse profile binds in this zone. }
+procedure TMView.TutorImageInfo(var AInfo: TTutorInfo; AX, AY: Integer);
+var
+  Zone: TMouseZone;
+  Ev: TMouseEvent;
+  Acts: TActionList;
+  Keys: TWordArray;
+  KeyText: string;
+  I, Edge: Integer;
+begin
+  Zone := ZoneAt(AX, AY, Max(1, FSurface.ClientWidth), Max(1, FSurface.ClientHeight),
+    mzTopLeft, False);
+  if FConfig.ZonesEnabled then
+  begin
+    AInfo.Title := 'Picture - ' + MouseZoneCaption(Zone) + ' zone';
+    if FMouseProfile.ZoneTitle(Zone) <> '' then
+      AInfo.Title := AInfo.Title + ': ' + FMouseProfile.ZoneTitle(Zone);
+  end
+  else
+    AInfo.Title := 'Picture (zones off)';
+  for Ev := Low(TMouseEvent) to High(TMouseEvent) do
+  begin
+    { The wheel belongs to a zoom / rotate mode while it is on. }
+    if (Ev in [meWheelUp, meWheelDown]) and (FRenderer.InputMode <> imBrowse) then
+      Continue;
+    if FConfig.ZonesEnabled then
+      Acts := FMouseProfile.ActionsFor(Zone, Ev)
+    else
+      Acts := FMouseProfile.AnywhereActionsFor(Ev);
+    if Length(Acts) > 0 then
+      TutorAdd(AInfo, MouseEventCaption(Ev), ActionListCaption(Acts));
+  end;
+  case FRenderer.InputMode of
+    imZoom:
+      TutorAdd(AInfo, 'Wheel', 'zoom (zoom mode is on; Esc ends it)');
+    imRotate:
+      TutorAdd(AInfo, 'Wheel', 'turn (rotate mode is on; Esc ends it)');
+  end;
+  if FRenderer.EditMode then
+    TutorAdd(AInfo, 'Left drag', 'select an area (edit mode)')
+  else if FStlActive then
+  begin
+    TutorAdd(AInfo, 'Left drag', 'turn and tilt the model');
+    TutorAdd(AInfo, 'Ctrl + left drag', 'move the model (pan)');
+  end
+  else
+    TutorAdd(AInfo, 'Left drag', 'move the picture');
+  TutorAdd(AInfo, 'Right drag', 'a gesture: left / right / up / down');
+  { Keys: the same everywhere. }
+  Keys := FMouseProfile.BoundKeys;
+  for I := 0 to Min(High(Keys), 5) do
+    TutorAdd(AInfo, 'Key ' + KeyCodeName(Keys[I]),
+      ActionListCaption(FMouseProfile.KeyActionsFor(Keys[I])));
+  if Length(Keys) > 6 then
+  begin
+    KeyText := Format('%d more keys: see "Mouse & keys"', [Length(Keys) - 6]);
+    TutorNote(AInfo, KeyText);
+  end;
+  TutorAdd(AInfo, 'Arrow keys', 'next / previous image (down / up), folder (right / left)');
+  { The edges. }
+  Edge := Round(24 * Max(1.0, FPanelScale));
+  if AX >= FSurface.ClientWidth - Edge then
+    TutorNote(AInfo, 'Rest the mouse at this edge: the sort panel opens.')
+  else if AX < Edge then
+    TutorNote(AInfo, 'Rest the mouse at this edge: the filter panel opens.')
+  else if AY < Edge then
+    TutorNote(AInfo, 'Rest the mouse at this edge: the preview strip opens.');
+end;
+
 procedure TMView.SortPanelMouseGone;
 begin
   if Assigned(FFilterPanel) then
@@ -7281,7 +7855,7 @@ begin
   { No file manager chosen (DirManager=0, Day 40): nothing to follow. }
   if (AMode > 0) and (FileManager = nil) then
   begin
-    ShowNote(NoFileManagerNote, 6000);
+    ShowNote(EditionText(NoFileManagerNote), 6000);
     Exit;
   end;
   if (AMode < 0) or (AMode > 2) then
@@ -7537,7 +8111,7 @@ begin
   FM := FileManager;
   if FM = nil then
   begin
-    ShowNote(NoFileManagerNote, 6000);
+    ShowNote(EditionText(NoFileManagerNote), 6000);
     Exit;
   end;
   if not FM.CanShowFolder then
@@ -7580,7 +8154,7 @@ begin
   FM := FileManager;
   if FM = nil then
   begin
-    ShowNote(NoFileManagerNote, 6000);
+    ShowNote(EditionText(NoFileManagerNote), 6000);
     Exit;
   end;
   Folders := FConfig.SortFolders;
@@ -7794,9 +8368,14 @@ begin
       Exit;
     end;
     StopDirPreview;
-    { The image under its cursor; or a container (.lif, M2b) there,
-      opened like a folder. }
-    if (F <> '') and (IsSupportedImageFile(F) or IsContainerName(F)) then
+    { The image under its cursor; or a container (.lif, .nd2) there:
+      its item in its folder (Dec 4 2026; a double-click opens it). }
+    if (F <> '') and IsContainerName(F) then
+    begin
+      OpenMedia(F, F);
+      FFollowOpening := True;
+    end
+    else if (F <> '') and IsSupportedImageFile(F) then
     begin
       OpenMedia(F);
       FFollowOpening := True;
@@ -7829,7 +8408,12 @@ begin
     begin
       StopDirPreview;
       { Back to Total Commander's folder for its files. }
-      if (F <> '') and (IsSupportedImageFile(F) or IsContainerName(F)) then
+      if (F <> '') and IsContainerName(F) then
+      begin
+        OpenMedia(F, F, True);
+        FFollowOpening := True;
+      end
+      else if (F <> '') and IsSupportedImageFile(F) then
       begin
         OpenMedia(F, '', True);
         FFollowOpening := True;
@@ -7864,7 +8448,7 @@ begin
     Exit;
   if AOn and (FileManager = nil) then
   begin
-    ShowNote(NoFileManagerNote, 6000);
+    ShowNote(EditionText(NoFileManagerNote), 6000);
     Exit;
   end;
   if AOn then
@@ -9144,6 +9728,7 @@ var
   Extra, Folders: TStringList;
   I: Integer;
   Slot: TSortSlot;
+  Base: string;
 begin
   if FIcons = nil then
     Exit;
@@ -9156,8 +9741,24 @@ begin
     begin
       Slot := FConfig.SortFolders.Slot(I);
       Folders.Add(Slot.Folder);
-      if (Slot.Icon <> '') and (Slot.Icon <> '-') and IsFullPath(Slot.Icon) then
-        Extra.Add(Slot.Icon);
+      { Every icon a slot may show is read by name (Dec 15 2026, user: a
+        new folder icon didn't show - the icon folder's listing is read
+        only so far). See SlotIconFile. }
+      if Slot.Icon = '-' then
+        Continue;
+      if Slot.Icon <> '' then
+      begin
+        if IsFullPath(Slot.Icon) then
+          Extra.Add(Slot.Icon)
+        else
+          Extra.Add(FConfig.IconFilesFolder + Slot.Icon);
+      end
+      else
+      begin
+        Base := FConfig.IconFilesFolder + IconBaseName(Slot.Folder);
+        Extra.Add(Base + '.ico');
+        Extra.Add(Base + '.png');
+      end;
     end;
     FIcons.Load(FConfig.IconFilesFolder, Extra, Folders, NowMs);
   finally
@@ -9322,10 +9923,29 @@ end;
   never pinned, never written to the ini. Asked after every step (from
   UpdateInfo); acts only when the container changes, so "back" in the
   panel stays back while the wheel walks on inside the same file. }
+{ A container file's row in the side panel: a microscope's file (.lif,
+  .nd2) amber, anything else violet. }
+function PanelContainerItem(const APath: string): TPanelContainer;
+begin
+  Result.Path := APath;
+  Result.Name := ExtractFileName(APath);
+  if SameText(ExtractFileExt(APath), '.lif') or SameText(ExtractFileExt(APath), '.nd2') then
+    Result.Kind := 0
+  else
+    Result.Kind := 2;
+  Result.Pinned := False;
+end;
+
+{ The side panel's containers (M2c; Dec 4 2026, user): in a folder,
+  every container in it (the sort buttons stay; a double-click on one
+  opens it in the view); inside a container, that one, its images
+  listed. }
 procedure TMView.RefreshPanelContainers;
 var
   Path: string;
   Items: array of TPanelContainer;
+  Folder: TStringArray;
+  I: Integer;
 begin
   if (ContainerReaderCount = 0) or (FPanel = nil) then
     Exit;                           { MView: no containers, ever }
@@ -9346,32 +9966,66 @@ begin
   end
   else if FPanel.SetCurrentEntry(FNavigator.CurrentFileName) and FPanel.Visible then
     UpdatePanel;
+  Items := nil;
+  if Path = '' then
+  begin
+    { In a folder: its containers (SetContainers ignores the same list). }
+    if FPanelContainer <> '' then
+    begin
+      FPanelContainer := '';
+      LeaveContainer;
+      if FThumbCache <> nil then
+        FThumbCache.Clear;
+    end;
+    Folder := FNavigator.FolderContainers;
+    if string.Join('|', Folder) = FPanelFolderList then
+      Exit;
+    FPanelFolderList := string.Join('|', Folder);
+    SetLength(Items, Length(Folder));
+    for I := 0 to High(Folder) do
+      Items[I] := PanelContainerItem(Folder[I]);
+    FPanel.SetContainers(Items);
+    if FPanel.Visible then
+      UpdatePanel;
+    Exit;
+  end;
   if SameText(Path, FPanelContainer) then
     Exit;
-  Items := nil;
-  { Out of the old one: it leaves the panel, its list and thumbnails go. }
+  { Out of the old one: its list and thumbnails go. }
   if FPanelContainer <> '' then
   begin
     FPanelContainer := '';
-    FPanel.SetContainers(Items);
     LeaveContainer;
     if FThumbCache <> nil then
       FThumbCache.Clear;
   end;
-  if Path = '' then
-    Exit;
   { Into a new one: on top of the panel, and open there. }
   FPanelContainer := Path;
+  FPanelFolderList := #0;           { the folder's list, again when back }
   SetLength(Items, 1);
-  Items[0].Path := Path;
-  Items[0].Name := ExtractFileName(Path);
-  if SameText(ExtractFileExt(Path), '.lif') then
-    Items[0].Kind := 0
-  else
-    Items[0].Kind := 2;
-  Items[0].Pinned := False;
+  Items[0] := PanelContainerItem(Path);
   FPanel.SetContainers(Items);
   EnterContainer(0);
+end;
+
+{ Out of the opened container (Dec 4 2026): back to its folder, on its
+  item ("back" in the side panel). }
+procedure TMView.LeaveContainerInView;
+var
+  Path: string;
+begin
+  Path := '';
+  if FNavigator.HasCurrentImage and IsVirtualName(FNavigator.CurrentFileName) then
+    Path := ContainerFileOf(FNavigator.CurrentFileName)
+  else if IsContainerName(FNavigator.CurrentDirectory) then
+    Path := FNavigator.CurrentDirectory;
+  if Path = '' then
+  begin
+    LeaveContainer;
+    Exit;
+  end;
+  { The container with itself selected: its item in its folder. }
+  OpenMedia(Path, Path);
 end;
 
 procedure TMView.OpenDroppedContainer(const AFileName: string);
@@ -9726,6 +10380,9 @@ end;
   answers '' while its file is busy elsewhere, rather than wait). }
 function TMView.ItemNote(const AName: string): string;
 begin
+  { A container's item in its folder (Dec 4 2026). }
+  if IsContainerName(AName) then
+    Exit('double-click: open it');
   if not IsVirtualName(AName) then
     Exit('');
   if (AName <> FNoteName) or (FNoteText = '') then
@@ -10003,6 +10660,10 @@ begin
     Job.Slot := -1;
     Job.Caption := Name;
     Job.UndoOf := -1;
+    if FNavigator.HasCurrentImage then
+      FIconForFolder := ExcludeTrailingPathDelimiter(FolderOnDisk)
+    else
+      FIconForFolder := '';
     SetLength(Job.Data, Ico.Size);
     if Ico.Size > 0 then
       Move(Ico.Memory^, Job.Data[0], Ico.Size);
@@ -10022,16 +10683,45 @@ end;
 procedure TMView.HandleIconWritten(const AResult: TFileJobResult);
 var
   Status: string;
-  I: Integer;
+  I, Shown: Integer;
+  Slot: TSortSlot;
+  Reset: Boolean;
 begin
   if not AResult.OK then
   begin
+    FIconForFolder := '';
     ShowStatus('could not make the icon: ' + AResult.Message, 10000);
     Exit;
   end;
+  { Dec 15 2026 (user: the new icon never showed): the buttons of the
+    folder it was made for take it, also those that had an icon chosen
+    from their menu (it would win over the one by name) or "coloured
+    folder". Others of the same name that take theirs by name get it as
+    before. }
+  Reset := False;
+  Shown := 0;
+  for I := 0 to FConfig.SortFolders.Count - 1 do
+  begin
+    Slot := FConfig.SortFolders.Slot(I);
+    { Not in Rapid Selection: its numbered buttons never show icons. }
+    if (FIconForFolder <> '') and (Slot.Icon <> '') and not FConfig.SortFolders.Rapid
+      and SameText(ExcludeTrailingPathDelimiter(Slot.Folder), FIconForFolder) then
+    begin
+      FConfig.SortFolders.SetIcon(I, '');
+      Reset := True;
+      Slot := FConfig.SortFolders.Slot(I);
+    end;
+    if (Slot.Icon = '') and SameText(IconBaseName(Slot.Folder), AResult.Job.Caption) then
+      Inc(Shown);
+  end;
+  FIconForFolder := '';
+  if Reset then
+    FConfig.SaveSort;
   Status := 'icon made: ' + AResult.ResultFile;
   if AResult.RenamedTo <> '' then
     Status := Status + '   (the one before is now ' + ExtractFileName(AResult.RenamedTo) + ')';
+  if Shown = 0 then
+    Status := Status + '   - no button in this list shows it (add the folder to the panel)';
   ShowStatus(Status, 8000);
   RequestIcons(True);
   { The buttons that take it by name light up once it is read. }
@@ -10155,7 +10845,7 @@ begin
     { No image after all: the last session as usual. }
     FKeepScratch := False;
     if FConfig.LastDirectory = '' then
-      ShowMessageText(NoStartMessage);
+      ShowMessageText(EditionText(NoStartMessage));
     Exit;
   end;
   FRenderer.SetMessage('');

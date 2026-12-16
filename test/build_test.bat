@@ -1,6 +1,6 @@
 @echo off
 rem Builds and runs the VersariteViewer tests (TestNavigation.lpr, TestExif.lpr,
-rem TestMouse.lpr, TestSort.lpr, TestFilters.lpr, TestLif.lpr,
+rem TestMouse.lpr, TestSort.lpr, TestFilters.lpr, TestLif.lpr, TestNd2.lpr,
 rem TestCalibrations.lpr, TestFileManager.lpr, TestGif.lpi, TestExtensions.lpi, TestStl.lpi, TestGifJoin.lpi).
 rem Double-click this file, or run it from a command prompt.
 rem It uses the Free Pascal compiler that comes with Lazarus, so fpc
@@ -47,6 +47,10 @@ echo Compiling TestLif.lpr ...
 "%FPC%" -FU. -Fu..\source\microscopy -Fu..\source\core -Fu..\source\utility TestLif.lpr
 if errorlevel 1 goto failed
 
+echo Compiling TestNd2.lpr ...
+"%FPC%" -FU. -Fu..\source\microscopy -Fu..\source\core -Fu..\source\utility TestNd2.lpr
+if errorlevel 1 goto failed
+
 echo Compiling TestCalibrations.lpr ...
 "%FPC%" -FU. -Fu..\source\microscopy -Fu..\source\utility TestCalibrations.lpr
 if errorlevel 1 goto failed
@@ -87,6 +91,8 @@ echo.
 TestFilters.exe
 echo.
 TestLif.exe
+echo.
+TestNd2.exe
 echo.
 TestCalibrations.exe
 echo.
