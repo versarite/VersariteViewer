@@ -571,6 +571,15 @@ type
     FPanelViewW, FPanelViewH: Integer;
     FPanelScale: Double;
     FOnSortMenu: TSortMenuEvent;
+    { The list overview (Dec 15 2026): told after every list change and
+      when icons arrive. }
+    FOnSortListsChanged: TNotifyEvent;
+    { Lists that follow a folder (Dec 15 2026): the root last matched by
+      the image's folder ('' = none). A list is shown when the match
+      changes, so a list chosen by hand stays until another root is
+      entered. }
+    FFollowRoot: string;
+    FFollowChecked: Boolean;
     { Day 32 (user): after a copy / move the zoom / rotate mode ends (the
       mouse engine's, the main form's business). }
     FOnEndModes: TNotifyEvent;
@@ -862,6 +871,8 @@ type
     function AnimationDelay(AIndex: Integer): Integer;
     procedure SkipBadImage;
     procedure HandleMissingFile(const AFileName: string);
+    procedure FollowSortList;
+    function SlotIconFileOf(const ASlot: TSortSlot): string;
     procedure MissingRescan(AData: PtrInt);
     procedure Navigate(ACommand: TCommand);
     procedure HandleImageReady(const AImage: IDecodedImage);
@@ -1169,6 +1180,7 @@ type
       else Documents). ASlot -1: a new slot. }
     function SortStartFolder(ASlot: Integer): string;
     property OnSortMenu: TSortMenuEvent read FOnSortMenu write FOnSortMenu;
+    property OnSortListsChanged: TNotifyEvent read FOnSortListsChanged write FOnSortListsChanged;
     property OnEndModes: TNotifyEvent read FOnEndModes write FOnEndModes;
     { Double Commander's cm_ViewerCommand (Day 40): the form runs it on
       the view's mouse engine. }
@@ -1183,6 +1195,11 @@ type
       ...\Good) if the icon folder has it; '' = none (the coloured
       folder; Slot<n>Icon=- asks for that). }
     function SlotIconFile(ASlot: Integer): string;
+    { Any list's button (the list overview, Dec 15 2026): its icon at
+      ASize (kept by the icons, don't free), nil = none / not read yet. }
+    function SlotRecordIcon(const ASlot: TSortSlot; ASize: Integer): TBGRABitmap;
+    { Shows list AList in the panel (the list overview). }
+    procedure ShowSortList(AList: Integer);
     { The icons read (the form's slot menu shows the icon folder's). }
     property SortIcons: TSortIcons read FIcons;
     { Read the icon folder again (after the form changed it). }
@@ -2090,6 +2107,9 @@ begin
     { The magnifier wants the real pixels at once. }
     FFullAllowed := (FConfig.RefineDelayMs <= 0) or MagnifierOn;
   end;
+
+  { Lists that follow a folder (Dec 15 2026). }
+  FollowSortList;
 
   Cached := FCache.GetByName(FileName);
   { Only the thumbnail was readable, the file itself failed: show the
@@ -5789,7 +5809,15 @@ begin
 
     { The title (Day 32, user): a double-click switches dynamic sorting. }
     ppTitle:
-      if AButton = obLeft then
+      { Right click (Dec 15 2026): the list's menu - name, overview,
+        follow a folder (the form's, slot -2). }
+      if (AButton = obRight) and Assigned(FOnSortMenu) and Assigned(FSurface) then
+      begin
+        P := FSurface.ClientToScreen(Point(FPanel.PanelLeft, 0));
+        P.Y := Mouse.CursorPos.Y;
+        FOnSortMenu(-2, P);
+      end
+      else if AButton = obLeft then
       begin
         if SecondSlotClick(-5000, AButton) then
           SetSortListDynamic(not SortListDynamic)
@@ -6953,6 +6981,55 @@ begin
     FPanel.RevealSlot(ARevealSlot);
     UpdatePanel;
   end;
+  if Assigned(FOnSortListsChanged) then
+    FOnSortListsChanged(Self);
+end;
+
+procedure TMView.ShowSortList(AList: Integer);
+begin
+  if FConfig.SortFolders.Rapid then
+  begin
+    ShowStatus('Rapid sorting is on: switch it off to show another list', 4000);
+    Exit;
+  end;
+  if not FConfig.SortFolders.ShowList(AList) then
+    Exit;
+  if Assigned(FPanel) then
+    FPanel.ScrollToTop;
+  SortFoldersChanged;
+  ShowSortPanel(True);
+end;
+
+{ Lists that follow a folder (Dec 15 2026, user): the image's folder is
+  in a list's root (the longest one wins): that list is shown - once per
+  change of the root matched, so a list chosen by hand meanwhile stays. }
+procedure TMView.FollowSortList;
+var
+  Folders: TSortFolders;
+  L: Integer;
+  Root: string;
+begin
+  Folders := FConfig.SortFolders;
+  if Folders.Rapid or FShowingPaste or not FNavigator.HasCurrentImage then
+    Exit;
+  L := Folders.ListForFolder(FolderOnDisk);
+  if L >= 0 then
+    Root := Folders.ListRoot(L)
+  else
+    Root := '';
+  if FFollowChecked and SameText(Root, FFollowRoot) then
+    Exit;
+  FFollowChecked := True;
+  FFollowRoot := Root;
+  if (L < 0) or (L = Folders.ListIndex) then
+    Exit;
+  if Folders.ShowList(L) then
+  begin
+    if Assigned(FPanel) then
+      FPanel.ScrollToTop;
+    SortFoldersChanged;
+    ShowStatus('folder list "' + Folders.ListTitle(L) + '"  (it follows ' + Root + ')', 4000);
+  end;
 end;
 
 function TMView.SortPanelHit(AX, AY: Integer): TPanelHit;
@@ -7298,6 +7375,7 @@ begin
         begin
           Result.Title := 'List title';
           TutorAdd(Result, 'Left double-click', 'dynamic sorting on / off (used folders go up)');
+          TutorAdd(Result, 'Right click', 'name the list, all lists at a glance, follow a folder');
         end;
     else
       begin
@@ -9697,14 +9775,28 @@ begin
 end;
 
 function TMView.SlotIconFile(ASlot: Integer): string;
+begin
+  Result := '';
+  if (ASlot < 0) or (ASlot >= FConfig.SortFolders.Count) then
+    Exit;
+  Result := SlotIconFileOf(FConfig.SortFolders.Slot(ASlot));
+end;
+
+function TMView.SlotRecordIcon(const ASlot: TSortSlot; ASize: Integer): TBGRABitmap;
+begin
+  Result := nil;
+  if (FIcons = nil) or not FIcons.Loaded then
+    Exit;
+  Result := FIcons.Bitmap(SlotIconFileOf(ASlot), ASize);
+end;
+
+function TMView.SlotIconFileOf(const ASlot: TSortSlot): string;
 var
   Slot: TSortSlot;
   Base: string;
 begin
   Result := '';
-  if (ASlot < 0) or (ASlot >= FConfig.SortFolders.Count) then
-    Exit;
-  Slot := FConfig.SortFolders.Slot(ASlot);
+  Slot := ASlot;
   if Slot.Icon = '-' then
     Exit;
   if Slot.Icon <> '' then
@@ -9716,6 +9808,8 @@ begin
     Exit;
   end;
   { By name: Good.ico (or .png) for ...\Good. }
+  if FIcons = nil then
+    Exit;
   Base := FConfig.IconFilesFolder + IconBaseName(Slot.Folder);
   if FIcons.Has(Base + '.ico') then
     Result := Base + '.ico'
@@ -9726,9 +9820,31 @@ end;
 procedure TMView.RequestIcons(AForce: Boolean);
 var
   Extra, Folders: TStringList;
-  I: Integer;
+  I, L, J: Integer;
   Slot: TSortSlot;
   Base: string;
+  Slots: TSortSlots;
+
+  { Every icon a slot may show is read by name. }
+  procedure AddIconsOf(const ASlot: TSortSlot);
+  begin
+    if ASlot.Icon = '-' then
+      Exit;
+    if ASlot.Icon <> '' then
+    begin
+      if IsFullPath(ASlot.Icon) then
+        Extra.Add(ASlot.Icon)
+      else
+        Extra.Add(FConfig.IconFilesFolder + ASlot.Icon);
+    end
+    else
+    begin
+      Base := FConfig.IconFilesFolder + IconBaseName(ASlot.Folder);
+      Extra.Add(Base + '.ico');
+      Extra.Add(Base + '.png');
+    end;
+  end;
+
 begin
   if FIcons = nil then
     Exit;
@@ -9744,22 +9860,18 @@ begin
       { Every icon a slot may show is read by name (Dec 15 2026, user: a
         new folder icon didn't show - the icon folder's listing is read
         only so far). See SlotIconFile. }
-      if Slot.Icon = '-' then
-        Continue;
-      if Slot.Icon <> '' then
-      begin
-        if IsFullPath(Slot.Icon) then
-          Extra.Add(Slot.Icon)
-        else
-          Extra.Add(FConfig.IconFilesFolder + Slot.Icon);
-      end
-      else
-      begin
-        Base := FConfig.IconFilesFolder + IconBaseName(Slot.Folder);
-        Extra.Add(Base + '.ico');
-        Extra.Add(Base + '.png');
-      end;
+      AddIconsOf(Slot);
     end;
+    { The other lists' too, for the list overview (Dec 15 2026). }
+    Extra.Sorted := True;
+    Extra.Duplicates := dupIgnore;
+    for L := 0 to FConfig.SortFolders.ListCount - 1 do
+      if (L <> FConfig.SortFolders.ListIndex) or FConfig.SortFolders.Rapid then
+      begin
+        Slots := FConfig.SortFolders.ListSlots(L);
+        for J := 0 to High(Slots) do
+          AddIconsOf(Slots[J]);
+      end;
     FIcons.Load(FConfig.IconFilesFolder, Extra, Folders, NowMs);
   finally
     Extra.Free;
@@ -9774,6 +9886,8 @@ end;
 
 procedure TMView.HandleIconsChanged(Sender: TObject);
 begin
+  if Assigned(FOnSortListsChanged) then
+    FOnSortListsChanged(Self);
   if FPanel = nil then
     Exit;
   FPanel.Changed;

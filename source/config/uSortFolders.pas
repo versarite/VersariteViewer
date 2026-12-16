@@ -42,6 +42,14 @@ unit uSortFolders;
     (Selection1 .. Selection9, Selection0 in one folder; keys 1 .. 0),
     shown instead of the current list while on; not one of the cycled
     lists and never written.
+  - Named lists and lists that follow a folder (Dec 15 2026, user: too
+    many lists to know them by number): [DirList<n>] Name=, shown in the
+    panel's header and the list overview; Root= a folder - while the
+    image shown is in it (or below), TMView shows this list (the most
+    specific root wins; ListForFolder). A list with a name or a root is
+    kept even when empty. The overview reorders lists (MoveList), shows
+    any of them (ShowList) and moves / copies buttons between them
+    (TransferSlot).
   - Read and write each list's [DirList<n>] keys Slot<n>Folder / Name /
     Color / Icon, and [Sort] List (the current one) and Recent<n>: one
     key per value, so any folder name is safe. Old keys of removed slots
@@ -91,6 +99,10 @@ const
   KEY_LIST = 'List';
   { [DirList<n>] Dynamic=1 (Day 32): used folders go up. }
   KEY_DYNAMIC = 'Dynamic';
+  { [DirList<n>] Name= / Root= (Dec 15 2026): the list's name; the folder
+    it follows. }
+  KEY_LIST_NAME = 'Name';
+  KEY_LIST_ROOT = 'Root';
   { Rapid Selection: ten slots, keys 1 .. 9, 0. }
   RapidSlots = 10;
   MaxRecentFolders = 8;
@@ -115,11 +127,20 @@ type
   TSortSlots = array of TSortSlot;
   TSortSlotLists = array of TSortSlots;
 
+  { Per list (as FLists): dynamic (Day 32), its name and the folder it
+    follows (Dec 15 2026). }
+  TSortListInfo = record
+    Dynamic: Boolean;
+    Name: string;
+    Root: string;
+  end;
+  TSortListInfos = array of TSortListInfo;
+
   TSortFolders = class(TObject)
   private
     FSlots: TSortSlots;          { the list shown: the current one, or Rapid Selection's }
     FLists: TSortSlotLists;      { all lists; FLists[FCurrent] is behind FSlots }
-    FDynamic: array of Boolean;  { per list (as FLists): dynamic (Day 32) }
+    FInfo: TSortListInfos;       { per list (as FLists): dynamic, name, root }
     FUsed: TStringList;          { folders used, to go up at the next ApplyUse }
     FCurrent: Integer;
     FRapid: Boolean;
@@ -137,6 +158,8 @@ type
     procedure WriteSlots(AIni: TCustomIniFile; const ASection: string; const ASlots: TSortSlots);
     procedure SyncDynamic;
     procedure MoveSlot(AFrom, ATo: Integer);
+    { Kept when lists are renumbered: slots, a name or a root. }
+    function ListKept(AList: Integer): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -161,6 +184,30 @@ type
       empty list after the occupied ones, shown. False: Rapid Selection,
       or there are MaxSortLists lists already. }
     function NewList: Boolean;
+
+    { Named lists, lists that follow a folder, the overview (Dec 15 2026).
+      AList: 0-based, < ListCount. }
+    function ListName(AList: Integer): string;
+    { The name, or "List <n>". }
+    function ListTitle(AList: Integer): string;
+    procedure SetListName(AList: Integer; const AName: string);
+    function ListRoot(AList: Integer): string;
+    procedure SetListRoot(AList: Integer; const ARoot: string);
+    function ListDynamic(AList: Integer): Boolean;
+    { A list's buttons (the shown one's as they are now). }
+    function ListSlots(AList: Integer): TSortSlots;
+    { Shows list AList (not in Rapid Selection). False if not done. }
+    function ShowList(AList: Integer): Boolean;
+    { Puts list AFrom at place ATo; the shown one stays shown. }
+    procedure MoveList(AFrom, ATo: Integer);
+    { Button AIndex of list AFromList to list AToList, before button
+      AToIndex there (>= its count: at the end); ACopy: it stays where it
+      was too. Within one list: a move. False with the reason (the folder
+      is there already, the list is full). }
+    function TransferSlot(AFromList, AIndex, AToList, AToIndex: Integer;
+      ACopy: Boolean; out AReason: string): Boolean;
+    { The list whose root holds AFolder (the longest root), -1 = none. }
+    function ListForFolder(const AFolder: string): Integer;
 
     { Rapid Selection (Day 27): on = the ten fixed slots, AFolders[0] for
       key 1 .. AFolders[9] for key 0 (full paths; [Sort] RapidFolder1 ..
@@ -315,21 +362,28 @@ begin
   inherited Destroy;
 end;
 
-{ FDynamic as long as FLists (a new list: not dynamic). }
+{ FInfo as long as FLists (a new list: not dynamic, no name, no root). }
 procedure TSortFolders.SyncDynamic;
 var
   I, Old: Integer;
 begin
-  Old := Length(FDynamic);
-  SetLength(FDynamic, Length(FLists));
-  for I := Old to High(FDynamic) do
-    FDynamic[I] := False;
+  Old := Length(FInfo);
+  SetLength(FInfo, Length(FLists));
+  for I := Old to High(FInfo) do
+    FInfo[I] := Default(TSortListInfo);
+end;
+
+function TSortFolders.ListKept(AList: Integer): Boolean;
+begin
+  Result := (AList >= 0) and (AList <= High(FLists))
+    and ((Length(FLists[AList]) > 0)
+      or ((AList <= High(FInfo)) and ((FInfo[AList].Name <> '') or (FInfo[AList].Root <> ''))));
 end;
 
 function TSortFolders.Dynamic: Boolean;
 begin
-  Result := (not FRapid) and (FCurrent >= 0) and (FCurrent <= High(FDynamic))
-    and FDynamic[FCurrent];
+  Result := (not FRapid) and (FCurrent >= 0) and (FCurrent <= High(FInfo))
+    and FInfo[FCurrent].Dynamic;
 end;
 
 procedure TSortFolders.SetDynamic(AOn: Boolean);
@@ -337,8 +391,8 @@ begin
   if FRapid then
     Exit;
   SyncDynamic;
-  if (FCurrent >= 0) and (FCurrent <= High(FDynamic)) then
-    FDynamic[FCurrent] := AOn;
+  if (FCurrent >= 0) and (FCurrent <= High(FInfo)) then
+    FInfo[FCurrent].Dynamic := AOn;
   if not AOn then
     FUsed.Clear;
 end;
@@ -477,7 +531,7 @@ end;
 procedure TSortFolders.CycleList(ADir: Integer);
 var
   Kept: TSortSlotLists;
-  KeptDynamic: array of Boolean;
+  KeptDynamic: TSortListInfos;
   I, Pos, Occupied, NewClip: Integer;
 begin
   NewClip := -1;
@@ -486,12 +540,13 @@ begin
   ApplyUse;
   StoreCurrent;
   SyncDynamic;
-  { Empty lists go; the empty one shown stands for "new". }
+  { Empty lists go (not named ones, Dec 15 2026); the empty one shown
+    stands for "new". }
   Kept := nil;
   KeptDynamic := nil;
   Pos := -1;
   for I := 0 to High(FLists) do
-    if Length(FLists[I]) > 0 then
+    if ListKept(I) then
     begin
       if I = FCurrent then
         Pos := Length(Kept);
@@ -500,7 +555,7 @@ begin
       SetLength(Kept, Length(Kept) + 1);
       Kept[High(Kept)] := FLists[I];
       SetLength(KeptDynamic, Length(Kept));
-      KeptDynamic[High(KeptDynamic)] := FDynamic[I];
+      KeptDynamic[High(KeptDynamic)] := FInfo[I];
     end;
   FClipList := NewClip;
   Occupied := Length(Kept);
@@ -521,7 +576,7 @@ begin
   if Length(Kept) = 0 then
     SetLength(Kept, 1);
   FLists := Kept;
-  FDynamic := KeptDynamic;
+  FInfo := KeptDynamic;
   SyncDynamic;
   FCurrent := Pos;
   FSlots := Copy(FLists[FCurrent], 0, Length(FLists[FCurrent]));
@@ -530,7 +585,7 @@ end;
 function TSortFolders.NewList: Boolean;
 var
   Kept: TSortSlotLists;
-  KeptDynamic: array of Boolean;
+  KeptDynamic: TSortListInfos;
   I, NewClip: Integer;
 begin
   Result := False;
@@ -544,24 +599,24 @@ begin
   KeptDynamic := nil;
   NewClip := -1;
   for I := 0 to High(FLists) do
-    if Length(FLists[I]) > 0 then
+    if ListKept(I) then
     begin
       if I = FClipList then
         NewClip := Length(Kept);
       SetLength(Kept, Length(Kept) + 1);
       Kept[High(Kept)] := FLists[I];
       SetLength(KeptDynamic, Length(Kept));
-      KeptDynamic[High(KeptDynamic)] := FDynamic[I];
+      KeptDynamic[High(KeptDynamic)] := FInfo[I];
     end;
   if Length(Kept) >= MaxSortLists then
     Exit;
   SetLength(Kept, Length(Kept) + 1);
   Kept[High(Kept)] := nil;
   SetLength(KeptDynamic, Length(Kept));
-  KeptDynamic[High(KeptDynamic)] := False;
+  KeptDynamic[High(KeptDynamic)] := Default(TSortListInfo);
   FClipList := NewClip;
   FLists := Kept;
-  FDynamic := KeptDynamic;
+  FInfo := KeptDynamic;
   SyncDynamic;
   FCurrent := High(FLists);
   FSlots := nil;
@@ -582,11 +637,11 @@ begin
   begin
     if I = FCurrent then
     begin
-      if Length(FSlots) = 0 then
+      if (Length(FSlots) = 0) and not ListKept(I) then
         Continue;
       Pos := Occupied;
     end
-    else if Length(FLists[I]) = 0 then
+    else if not ListKept(I) then
       Continue;
     Inc(Occupied);
   end;
@@ -867,6 +922,217 @@ begin
     FHasClip := False;
 end;
 
+{ ---- Named lists, roots, the overview (Dec 15 2026) ---- }
+
+function TSortFolders.ListName(AList: Integer): string;
+begin
+  if (AList >= 0) and (AList <= High(FInfo)) then
+    Result := FInfo[AList].Name
+  else
+    Result := '';
+end;
+
+function TSortFolders.ListTitle(AList: Integer): string;
+begin
+  Result := ListName(AList);
+  if Result = '' then
+    Result := 'List ' + IntToStr(AList + 1);
+end;
+
+procedure TSortFolders.SetListName(AList: Integer; const AName: string);
+begin
+  SyncDynamic;
+  if (AList >= 0) and (AList <= High(FInfo)) then
+    FInfo[AList].Name := Trim(AName);
+end;
+
+function TSortFolders.ListRoot(AList: Integer): string;
+begin
+  if (AList >= 0) and (AList <= High(FInfo)) then
+    Result := FInfo[AList].Root
+  else
+    Result := '';
+end;
+
+procedure TSortFolders.SetListRoot(AList: Integer; const ARoot: string);
+begin
+  SyncDynamic;
+  if (AList >= 0) and (AList <= High(FInfo)) then
+    FInfo[AList].Root := ExcludeTrailingPathDelimiter(Trim(ARoot));
+end;
+
+function TSortFolders.ListDynamic(AList: Integer): Boolean;
+begin
+  Result := (AList >= 0) and (AList <= High(FInfo)) and FInfo[AList].Dynamic;
+end;
+
+function TSortFolders.ListSlots(AList: Integer): TSortSlots;
+begin
+  if (AList = FCurrent) and not FRapid then
+    Result := Copy(FSlots, 0, Length(FSlots))
+  else if (AList >= 0) and (AList <= High(FLists)) then
+    Result := Copy(FLists[AList], 0, Length(FLists[AList]))
+  else
+    Result := nil;
+end;
+
+function TSortFolders.ShowList(AList: Integer): Boolean;
+begin
+  Result := False;
+  if FRapid or (AList < 0) or (AList > High(FLists)) then
+    Exit;
+  if AList = FCurrent then
+    Exit(True);
+  ApplyUse;
+  StoreCurrent;
+  FCurrent := AList;
+  FSlots := Copy(FLists[FCurrent], 0, Length(FLists[FCurrent]));
+  Result := True;
+end;
+
+procedure TSortFolders.MoveList(AFrom, ATo: Integer);
+var
+  L: TSortSlots;
+  Info: TSortListInfo;
+  I: Integer;
+
+  { Where list number AOld ends up. }
+  function Moved(AOld: Integer): Integer;
+  begin
+    if AOld = AFrom then
+      Result := ATo
+    else if (AFrom < ATo) and (AOld > AFrom) and (AOld <= ATo) then
+      Result := AOld - 1
+    else if (AFrom > ATo) and (AOld >= ATo) and (AOld < AFrom) then
+      Result := AOld + 1
+    else
+      Result := AOld;
+  end;
+
+begin
+  if (AFrom < 0) or (AFrom > High(FLists)) then
+    Exit;
+  ATo := EnsureRange(ATo, 0, High(FLists));
+  if AFrom = ATo then
+    Exit;
+  StoreCurrent;
+  SyncDynamic;
+  L := FLists[AFrom];
+  Info := FInfo[AFrom];
+  if AFrom < ATo then
+    for I := AFrom to ATo - 1 do
+    begin
+      FLists[I] := FLists[I + 1];
+      FInfo[I] := FInfo[I + 1];
+    end
+  else
+    for I := AFrom downto ATo + 1 do
+    begin
+      FLists[I] := FLists[I - 1];
+      FInfo[I] := FInfo[I - 1];
+    end;
+  FLists[ATo] := L;
+  FInfo[ATo] := Info;
+  FCurrent := Moved(FCurrent);
+  if FClipList >= 0 then
+    FClipList := Moved(FClipList);
+end;
+
+function TSortFolders.TransferSlot(AFromList, AIndex, AToList, AToIndex: Integer;
+  ACopy: Boolean; out AReason: string): Boolean;
+var
+  S: TSortSlot;
+  Src, Dst: TSortSlots;
+  I: Integer;
+begin
+  Result := False;
+  AReason := '';
+  if (AFromList < 0) or (AFromList > High(FLists)) or (AToList < 0)
+    or (AToList > High(FLists)) then
+    Exit;
+  StoreCurrent;
+  Src := FLists[AFromList];
+  if (AIndex < 0) or (AIndex > High(Src)) then
+    Exit;
+  S := Src[AIndex];
+  if AFromList = AToList then
+  begin
+    { Within the list: a move (pinned ones among the pinned). }
+    if ACopy then
+    begin
+      AReason := S.Name + ' is in this list already';
+      Exit;
+    end;
+    if AToIndex > AIndex then
+      Dec(AToIndex);
+    AToIndex := EnsureRange(AToIndex, 0, High(Src));
+    if AToIndex = AIndex then
+      Exit(True);
+    Dst := Copy(Src, 0, Length(Src));
+    Delete(Dst, AIndex, 1);
+    Insert(S, Dst, AToIndex);
+    PinnedFirst(Dst);
+    FLists[AToList] := Dst;
+  end
+  else
+  begin
+    Dst := FLists[AToList];
+    for I := 0 to High(Dst) do
+      if SameText(Dst[I].Folder, S.Folder) then
+      begin
+        AReason := S.Name + ' is in "' + ListTitle(AToList) + '" already';
+        Exit;
+      end;
+    if Length(Dst) >= MaxSortSlots then
+    begin
+      AReason := Format('"%s" is full (%d buttons)', [ListTitle(AToList), MaxSortSlots]);
+      Exit;
+    end;
+    Dst := Copy(Dst, 0, Length(Dst));
+    Insert(S, Dst, EnsureRange(AToIndex, 0, Length(Dst)));
+    PinnedFirst(Dst);
+    FLists[AToList] := Dst;
+    if not ACopy then
+    begin
+      Src := Copy(Src, 0, Length(Src));
+      Delete(Src, AIndex, 1);
+      FLists[AFromList] := Src;
+    end;
+  end;
+  { The shown list follows. }
+  if not FRapid then
+    FSlots := Copy(FLists[FCurrent], 0, Length(FLists[FCurrent]));
+  Result := True;
+end;
+
+function TSortFolders.ListForFolder(const AFolder: string): Integer;
+var
+  I, Best: Integer;
+  F, R: string;
+begin
+  Result := -1;
+  F := ExcludeTrailingPathDelimiter(Trim(AFolder));
+  if F = '' then
+    Exit;
+  Best := -1;
+  for I := 0 to High(FInfo) do
+  begin
+    if I > High(FLists) then
+      Break;
+    R := FInfo[I].Root;
+    if R = '' then
+      Continue;
+    { The root itself, or below it (not "D:\Microx" for "D:\Micro"). }
+    if SameText(F, R) or ((Length(F) > Length(R)) and SameText(Copy(F, 1, Length(R)), R)
+      and (F[Length(R) + 1] in ['\', '/'])) then
+      if Length(R) > Best then
+      begin
+        Best := Length(R);
+        Result := I;
+      end;
+  end;
+end;
+
 procedure TSortFolders.AddRecent(const AFolder: string);
 var
   F: string;
@@ -896,7 +1162,7 @@ begin
   for I := 0 to High(FLists) do
     FLists[I] := Copy(ASource.FLists[I], 0, Length(ASource.FLists[I]));
   FSlots := Copy(ASource.FSlots, 0, Length(ASource.FSlots));
-  FDynamic := Copy(ASource.FDynamic, 0, Length(ASource.FDynamic));
+  FInfo := Copy(ASource.FInfo, 0, Length(ASource.FInfo));
   SyncDynamic;
   FUsed.Assign(ASource.FUsed);
   FCurrent := ASource.FCurrent;
@@ -910,7 +1176,7 @@ begin
   SetLength(FSlots, 0);
   SetLength(FLists, 1);
   FLists[0] := nil;
-  FDynamic := nil;
+  FInfo := nil;
   SyncDynamic;
   FUsed.Clear;
   FCurrent := 0;
@@ -953,27 +1219,33 @@ end;
 procedure TSortFolders.LoadFromIni(AIni: TCustomIniFile);
 var
   I, N: Integer;
-  F: string;
+  F, Section: string;
   List: TSortSlots;
+  Info: TSortListInfo;
 begin
   FRapid := False;
   FHasClip := False;
   FRecent.Clear;
   FUsed.Clear;
   FLists := nil;
-  FDynamic := nil;
+  FInfo := nil;
   { [DirList1], [DirList2], ... (Day 27); before: the slots in [Sort]. }
   for N := 1 to MaxSortLists do
   begin
-    if not AIni.SectionExists(ListSectionPrefix + IntToStr(N)) then
+    Section := ListSectionPrefix + IntToStr(N);
+    if not AIni.SectionExists(Section) then
       Continue;
-    ReadSlots(AIni, ListSectionPrefix + IntToStr(N), List);
-    if Length(List) > 0 then
+    ReadSlots(AIni, Section, List);
+    Info := Default(TSortListInfo);
+    Info.Dynamic := AIni.ReadBool(Section, KEY_DYNAMIC, False);
+    Info.Name := Trim(AIni.ReadString(Section, KEY_LIST_NAME, ''));
+    Info.Root := ExcludeTrailingPathDelimiter(Trim(AIni.ReadString(Section, KEY_LIST_ROOT, '')));
+    if (Length(List) > 0) or (Info.Name <> '') or (Info.Root <> '') then
     begin
       SetLength(FLists, Length(FLists) + 1);
       FLists[High(FLists)] := List;
-      SetLength(FDynamic, Length(FLists));
-      FDynamic[High(FDynamic)] := AIni.ReadBool(ListSectionPrefix + IntToStr(N), KEY_DYNAMIC, False);
+      SetLength(FInfo, Length(FLists));
+      FInfo[High(FInfo)] := Info;
     end;
   end;
   if Length(FLists) = 0 then
@@ -1037,16 +1309,21 @@ begin
   { The occupied lists, numbered without gaps; an empty one is not kept. }
   N := 0;
   Current := 0;
+  SyncDynamic;
   for I := 0 to High(FLists) do
   begin
-    if Length(FLists[I]) = 0 then
+    if not ListKept(I) then
       Continue;
     Inc(N);
     if I <= FCurrent then
       Current := N;
     AIni.EraseSection(ListSectionPrefix + IntToStr(N));
+    if FInfo[I].Name <> '' then
+      AIni.WriteString(ListSectionPrefix + IntToStr(N), KEY_LIST_NAME, FInfo[I].Name);
+    if FInfo[I].Root <> '' then
+      AIni.WriteString(ListSectionPrefix + IntToStr(N), KEY_LIST_ROOT, FInfo[I].Root);
     WriteSlots(AIni, ListSectionPrefix + IntToStr(N), FLists[I]);
-    if (I <= High(FDynamic)) and FDynamic[I] then
+    if FInfo[I].Dynamic then
       AIni.WriteBool(ListSectionPrefix + IntToStr(N), KEY_DYNAMIC, True);
   end;
   for I := N + 1 to MaxSortLists do
