@@ -1505,12 +1505,13 @@ begin
     Line := 'pin: stay open'
   else if (FHover.Part = ppTitle) and FFolders.Dynamic then
     Line := 'dynamic: a folder used goes up' + LineEnding + '(once the mouse has left)'
-      + LineEnding + 'double-click: off' + LineEnding + 'right-click: name, all lists, follow'
+      + LineEnding + 'double-click: off' + LineEnding + 'right double-click: all lists'
   else if FHover.Part = ppTitle then
   begin
     Line := 'double-click: dynamic sorting' + LineEnding + '(folders used go up;'
       + LineEnding + 'pinned ones stay on top)'
-      + LineEnding + 'right-click: name, all lists, follow';
+      + LineEnding + 'right double-click: all lists'
+      + LineEnding + 'right click: name, follow a folder';
     { A list that follows a folder (Dec 15 2026): which. }
     if (not FFolders.Rapid) and (FFolders.ListRoot(FFolders.ListIndex) <> '') then
       Line := 'follows ' + FFolders.ListRoot(FFolders.ListIndex) + LineEnding + Line;

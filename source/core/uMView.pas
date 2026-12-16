@@ -593,6 +593,12 @@ type
       to the halves of side by side. }
     FBadgeMenuAtMs: Double;
     FBadgeMenuX, FBadgeMenuY: Integer;
+    { Dec 16 2026 (user): a right double-click on the sort panel's title
+      opens the list overview; a single right click opens the list's menu
+      once the double-click time is over (FTitleMenuAtMs, 0 = none
+      waiting; FTitleMenuPos: where). }
+    FTitleMenuAtMs: Double;
+    FTitleMenuPos: TPoint;
     FBadgeRightDown: Boolean;
     { 1.4 (user): the run of files sorted one after the other into one
       folder - a dynamic list moves that folder up once per run, for
@@ -5428,6 +5434,15 @@ begin
     FormCommand(cmdShowMenu, FBadgeMenuX, FBadgeMenuY, 0);
   end;
 
+  { The sort list title's single right click (Dec 16 2026): its menu,
+    now that no second click came. }
+  if (FTitleMenuAtMs > 0) and (NowMs >= FTitleMenuAtMs) then
+  begin
+    FTitleMenuAtMs := 0;
+    if Assigned(FOnSortMenu) then
+      FOnSortMenu(-2, FTitleMenuPos);
+  end;
+
   { 1.4: Double Commander's own messages (its cm_SendTree button). }
   if (NowMs - FFMEventPollMs >= 500) and (NowMs >= FPanelQuietUntil) then
   begin
@@ -5809,13 +5824,24 @@ begin
 
     { The title (Day 32, user): a double-click switches dynamic sorting. }
     ppTitle:
-      { Right click (Dec 15 2026): the list's menu - name, overview,
-        follow a folder (the form's, slot -2). }
+      { Right double-click (Dec 16 2026): the list overview at once (the
+        form's, slot -3). Right click (Dec 15 2026): the list's menu -
+        name, overview, follow a folder (slot -2), once the double-click
+        time is over (PumpDeliveries). }
       if (AButton = obRight) and Assigned(FOnSortMenu) and Assigned(FSurface) then
       begin
-        P := FSurface.ClientToScreen(Point(FPanel.PanelLeft, 0));
-        P.Y := Mouse.CursorPos.Y;
-        FOnSortMenu(-2, P);
+        if FTitleMenuAtMs > 0 then
+        begin
+          FTitleMenuAtMs := 0;
+          FOnSortMenu(-3, Mouse.CursorPos);
+        end
+        else
+        begin
+          P := FSurface.ClientToScreen(Point(FPanel.PanelLeft, 0));
+          P.Y := Mouse.CursorPos.Y;
+          FTitleMenuPos := P;
+          FTitleMenuAtMs := NowMs + FDoubleClickMs;
+        end;
       end
       else if AButton = obLeft then
       begin
@@ -7375,7 +7401,8 @@ begin
         begin
           Result.Title := 'List title';
           TutorAdd(Result, 'Left double-click', 'dynamic sorting on / off (used folders go up)');
-          TutorAdd(Result, 'Right click', 'name the list, all lists at a glance, follow a folder');
+          TutorAdd(Result, 'Right double-click', 'all lists at a glance (right drag down there: close)');
+          TutorAdd(Result, 'Right click', 'name the list, follow a folder, new list');
         end;
     else
       begin

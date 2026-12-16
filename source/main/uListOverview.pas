@@ -33,7 +33,10 @@ unit uListOverview;
   - The wheel over a column scrolls it; over the headers (or with Shift)
     the columns scroll sideways, as does the scroll bar and a drag near
     the window's edge.
-  - Close button and Esc: hidden (kept for the next time).
+  - Close button, Esc, and the "down" gesture (Dec 16 2026, user: as in
+    the viewer - right button held, a drag of 40 px mostly downwards):
+    hidden (kept for the next time). The right-click menu therefore opens
+    when the right button comes up without a gesture.
   - Changed: drawn again (TMView tells the form after every list change
     and when icons arrive).
 
@@ -112,6 +115,11 @@ type
     FDragging: Boolean;
     FDropList, FDropSlot: Integer;  { where a drop would go }
     FMouse: TPoint;
+    { The right button (Dec 16 2026): held since FRightPt; FGestureDown:
+      the drag so far is the "down" gesture (release: close). }
+    FRightDown: Boolean;
+    FRightPt: TPoint;
+    FGestureDown: Boolean;
     FMenuList: Integer;             { the column the popup menu is for }
     FNote: string;                  { the bottom line: a message ... }
     FNoteUntil: QWord;              { ... until then (GetTickCount64) }
@@ -181,6 +189,9 @@ const
   DropColor    = $0040C8FF;     { the drop mark (orange) }
   NoteColor    = $00303030;
   EdgeZone     = 32;            { px (scaled) at the sides: a drag scrolls }
+  { The "down" gesture, as the viewer's mouse engine has it. }
+  GestureMinDistance = 40;      { px (scaled) }
+  GestureDominance = 1.5;       { the main direction x the other }
 
 function RenameSortList(AMView: TMView; AList: Integer): Boolean;
 var
@@ -573,13 +584,16 @@ begin
   end
   else
   begin
-    if FDragging and (FPress.Part = opSlot) then
+    if FGestureDown then
+      Line := 'release the right button: close'
+    else if FDragging and (FPress.Part = opSlot) then
       Line := 'drop on a list: move it there  -  hold Ctrl: copy  -  Esc: cancel'
     else if FDragging then
       Line := 'drop between two lists: the list goes there  -  Esc: cancel'
     else
       Line := 'click a title: show that list  -  double-click: rename  -  drag a title: reorder'
-        + '  -  drag a folder: move it (Ctrl: copy)  -  right-click: more  -  Esc: close';
+        + '  -  drag a folder: move it (Ctrl: copy)  -  right-click: more'
+        + '  -  right drag down / Esc: close';
     C.Font.Color := DimColor;
   end;
   C.Brush.Style := bsClear;
@@ -678,9 +692,12 @@ var
   Hit: TOverviewHit;
 begin
   Hit := HitTest(X, Y);
+  { Right button: a gesture or (on release) the menu. }
   if Button = mbRight then
   begin
-    OpenMenu(Hit.List, FBox.ClientToScreen(Point(X, Y)));
+    FRightDown := True;
+    FRightPt := Point(X, Y);
+    FGestureDown := False;
     Exit;
   end;
   if Button <> mbLeft then
@@ -697,8 +714,21 @@ begin
 end;
 
 procedure TListOverview.BoxMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  DX, DY: Integer;
+  Was: Boolean;
 begin
   FMouse := Point(X, Y);
+  if FRightDown and (ssRight in Shift) then
+  begin
+    DX := Abs(X - FRightPt.X);
+    DY := Y - FRightPt.Y;
+    Was := FGestureDown;
+    FGestureDown := (DY >= Sc(GestureMinDistance)) and (DY >= GestureDominance * DX);
+    if FGestureDown <> Was then
+      FBox.Invalidate;
+    Exit;
+  end;
   if (FPress.Part in [opHeader, opSlot]) and (ssLeft in Shift) then
   begin
     if (not FDragging) and (Max(Abs(X - FPressPt.X), Abs(Y - FPressPt.Y)) >= Sc(6)) then
@@ -721,6 +751,21 @@ procedure TListOverview.BoxMouseUp(Sender: TObject; Button: TMouseButton;
 var
   Hit: TOverviewHit;
 begin
+  if Button = mbRight then
+  begin
+    if not FRightDown then
+      Exit;
+    FRightDown := False;
+    if FGestureDown then
+    begin
+      FGestureDown := False;
+      FBox.Invalidate;
+      Close;                          { the "down" gesture }
+    end
+    else if Max(Abs(X - FRightPt.X), Abs(Y - FRightPt.Y)) < Sc(GestureMinDistance) then
+      OpenMenu(HitTest(FRightPt.X, FRightPt.Y).List, FBox.ClientToScreen(FRightPt));
+    Exit;
+  end;
   if Button <> mbLeft then
     Exit;
   if FDragging then
