@@ -322,6 +322,10 @@ type
   { The panel's "..." corner of slot ASlot, or its "+" (ASlot = -1):
     the form shows the folder menu / dialog at AScreen. }
   TSortMenuEvent = procedure(ASlot: Integer; const AScreen: TPoint) of object;
+
+  { A folder in the list overview, as on the side panel (Dec 16 2026):
+    copy / move the image there, go into it, its menu. }
+  TListSlotAction = (lsaCopy, lsaMove, lsaOpen, lsaMenu);
   { 1.4 (Day 40): run a mouse / key action by its name; False: unknown. }
   TNamedActionEvent = function(const AName: string): Boolean of object;
 
@@ -1206,6 +1210,13 @@ type
     function SlotRecordIcon(const ASlot: TSortSlot; ASize: Integer): TBGRABitmap;
     { Shows list AList in the panel (the list overview). }
     procedure ShowSortList(AList: Integer);
+    { The large preview of any list's button (the list overview's hover):
+      the icon at its own size, at least 128, at most AMaxSize; nil = none. }
+    function SlotRecordPreview(const ASlot: TSortSlot; AMaxSize: Integer): TBGRABitmap;
+    { Button ASlot of list AList, as on the side panel: that list is
+      shown in the panel, then the image copied / moved there, its
+      folder opened, or its menu shown (at the mouse). }
+    procedure ListSlotAction(AList, ASlot: Integer; AAction: TListSlotAction);
     { The icons read (the form's slot menu shows the icon folder's). }
     property SortIcons: TSortIcons read FIcons;
     { Read the icon folder again (after the form changed it). }
@@ -7009,6 +7020,58 @@ begin
   end;
   if Assigned(FOnSortListsChanged) then
     FOnSortListsChanged(Self);
+end;
+
+function TMView.SlotRecordPreview(const ASlot: TSortSlot; AMaxSize: Integer): TBGRABitmap;
+const
+  IconPreviewMin = 128;
+var
+  Path: string;
+begin
+  Result := nil;
+  if (FIcons = nil) or not FIcons.Loaded then
+    Exit;
+  Path := SlotIconFileOf(ASlot);
+  if (Path = '') or not FIcons.Has(Path) then
+    Exit;
+  Result := FIcons.Bitmap(Path, Min(Max(FIcons.NativeSize(Path), IconPreviewMin), AMaxSize));
+end;
+
+procedure TMView.ListSlotAction(AList, ASlot: Integer; AAction: TListSlotAction);
+var
+  Folders: TSortFolders;
+begin
+  Folders := FConfig.SortFolders;
+  if Folders.Rapid then
+  begin
+    ShowStatus('Rapid sorting is on: switch it off to use the folder lists', 4000);
+    Exit;
+  end;
+  if AList <> Folders.ListIndex then
+  begin
+    if not Folders.ShowList(AList) then
+      Exit;
+    if Assigned(FPanel) then
+      FPanel.ScrollToTop;
+    SortFoldersChanged;
+  end;
+  if (ASlot < 0) or (ASlot >= Folders.Count) then
+    Exit;
+  case AAction of
+    lsaCopy, lsaMove:
+      begin
+        FFMShowSlot := -1;
+        SortCurrent(ASlot, AAction = lsaMove);
+      end;
+    lsaOpen:
+      begin
+        OpenSortFolder(ASlot);
+        FFMShowSlot := ASlot;     { shown in the file manager afterwards }
+      end;
+    lsaMenu:
+      if Assigned(FOnSortMenu) then
+        FOnSortMenu(ASlot, Mouse.CursorPos);
+  end;
 end;
 
 procedure TMView.ShowSortList(AList: Integer);

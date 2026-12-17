@@ -2681,7 +2681,8 @@ begin
     Exit;
   if FListOverview = nil then
     FListOverview := TListOverview.CreateFor(Self, FMView);
-  FListOverview.ShowOverview;
+  { Full screen (Dec 16 2026, user): in the middle of the screen. }
+  FListOverview.ShowOverview(FFullscreen);
 end;
 
 procedure TMainForm.HandleListFollowImageClick(Sender: TObject);

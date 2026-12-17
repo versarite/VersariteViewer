@@ -195,6 +195,7 @@ type
     FSortEdgeWidth   : Integer;
     FSortPanelLines  : Integer;
     FSortPinned      : Boolean;
+    FManagerTransparency: Integer;   { [Sort] manager_transparency, % }
     FDeletedFolder   : string;
     FIconFolder      : string;
     FImageFolder     : string;
@@ -433,6 +434,8 @@ type
     property SortPanelLines  : Integer read FSortPanelLines;
     { The panel's pin: stays open after a copy / move. }
     property SortPinned      : Boolean read FSortPinned write FSortPinned;
+    { The folder lists window: percent see-through, 0..80 (Dec 16 2026). }
+    property ManagerTransparency: Integer read FManagerTransparency write FManagerTransparency;
     { Where "Delete" moves files. '' = <Documents>\MView deleted files. }
     property DeletedFolder   : string read FDeletedFolder;
     { Where the slot icons are. '' = the icons folder next to MView.exe. }
@@ -650,6 +653,9 @@ const
   KEY_SORT_EDGE_WIDTH   = 'EdgeWidth';
   KEY_SORT_PANEL_LINES  = 'PanelLines';
   KEY_SORT_PINNED       = 'Pinned';
+  { [Sort] (Dec 16 2026, user's key name): how see-through the folder
+    lists window is, in percent (0 = opaque). }
+  KEY_MANAGER_TRANSPARENCY = 'manager_transparency';
   KEY_DELETED_FOLDER    = 'DeletedFolder';
   KEY_ICON_FOLDER       = 'IconFolder';
   KEY_IMAGE_FOLDER      = 'DefaultImageFolder';
@@ -747,10 +753,10 @@ const
     KEY_FOLLOW_TC, KEY_DIR_PREVIEW_FILES, KEY_DIR_PREVIEW_DELAY,
     KEY_DIR_PREVIEW_STEP, KEY_TC_SLIDE_SHOW);
   { The list shown, the panel, its folders; Rapid sorting; recent ones. }
-  SortKeys: array[0..9] of string = (
+  SortKeys: array[0..10] of string = (
     'List', KEY_SORT_EDGE_DELAY, KEY_SORT_EDGE_WIDTH, KEY_SORT_PANEL_LINES,
-    KEY_SORT_PINNED, KEY_SHOW_DIR_HINT, KEY_DELETED_FOLDER, KEY_ICON_FOLDER,
-    KEY_IMAGE_FOLDER, '');
+    KEY_SORT_PINNED, KEY_MANAGER_TRANSPARENCY, KEY_SHOW_DIR_HINT, KEY_DELETED_FOLDER,
+    KEY_ICON_FOLDER, KEY_IMAGE_FOLDER, '');
 var
   Sections, Order, Keys, Done, Lines: TStringList;
   I, J, N: Integer;
@@ -1020,6 +1026,7 @@ begin
   FSortEdgeWidth   := 12;
   FSortPanelLines  := 0;
   FSortPinned      := False;
+  FManagerTransparency := 15;
   FDeletedFolder   := '';
   FIconFolder      := '';
   FImageFolder     := '';
@@ -1210,6 +1217,8 @@ begin
     FSortEdgeWidth   := Ini.ReadInteger(SortSection, KEY_SORT_EDGE_WIDTH, FSortEdgeWidth);
     FSortPanelLines  := Ini.ReadInteger(SortSection, KEY_SORT_PANEL_LINES, FSortPanelLines);
     FSortPinned      := Ini.ReadBool(SortSection, KEY_SORT_PINNED, FSortPinned);
+    FManagerTransparency := EnsureRange(Ini.ReadInteger(SortSection,
+      KEY_MANAGER_TRANSPARENCY, FManagerTransparency), 0, 80);
     FDeletedFolder   := Trim(Ini.ReadString(SortSection, KEY_DELETED_FOLDER, FDeletedFolder));
     FIconFolder      := Trim(Ini.ReadString(SortSection, KEY_ICON_FOLDER, FIconFolder));
     FImageFolder     := ExcludeTrailingPathDelimiter(Trim(Ini.ReadString(SortSection,
@@ -1469,6 +1478,7 @@ begin
   AIni.WriteInteger(SortSection, KEY_SORT_EDGE_WIDTH, FSortEdgeWidth);
   AIni.WriteInteger(SortSection, KEY_SORT_PANEL_LINES, FSortPanelLines);
   AIni.WriteBool(SortSection, KEY_SORT_PINNED, FSortPinned);
+  AIni.WriteInteger(SortSection, KEY_MANAGER_TRANSPARENCY, FManagerTransparency);
   AIni.WriteString(SortSection, KEY_DELETED_FOLDER, FDeletedFolder);
   AIni.WriteString(SortSection, KEY_ICON_FOLDER, FIconFolder);
   AIni.WriteString(SortSection, KEY_IMAGE_FOLDER, FImageFolder);
@@ -1851,6 +1861,9 @@ begin
         + 'screen); a smaller window scrolls sooner. Try 20.');
     if SameText(AKey, KEY_SORT_PINNED) then
       Exit('1 = the sort panel stays open after a copy / move (its pin). Written by VersariteViewer.');
+    if SameText(AKey, KEY_MANAGER_TRANSPARENCY) then
+      Exit('How see-through the "Folder lists" window is (right double-click on the sort panel''s '
+        + 'title), in percent: 0 = opaque, 15 = default, at most 80. Read each time the window opens.');
     if SameText(AKey, KEY_DELETED_FOLDER) then
       Exit('Where "Delete current image" moves files (VersariteViewer never really deletes). '
         + 'Empty = "VersariteViewer deleted files" in your Documents folder.');

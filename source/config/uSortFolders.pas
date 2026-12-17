@@ -208,6 +208,11 @@ type
       ACopy: Boolean; out AReason: string): Boolean;
     { The list whose root holds AFolder (the longest root), -1 = none. }
     function ListForFolder(const AFolder: string): Integer;
+    { A folder (dropped on the list overview, Dec 16 2026) as a new
+      button of list AList, before button AIndex (>= its count: at the
+      end). False with the reason (there already, the list full). }
+    function InsertFolder(AList, AIndex: Integer; const AFolder: string;
+      out AReason: string): Boolean;
 
     { Rapid Selection (Day 27): on = the ten fixed slots, AFolders[0] for
       key 1 .. AFolders[9] for key 0 (full paths; [Sort] RapidFolder1 ..
@@ -1131,6 +1136,63 @@ begin
         Result := I;
       end;
   end;
+end;
+
+function TSortFolders.InsertFolder(AList, AIndex: Integer; const AFolder: string;
+  out AReason: string): Boolean;
+var
+  F: string;
+  Dst: TSortSlots;
+  S: TSortSlot;
+  C: TSlotColor;
+  I: Integer;
+  Used: Boolean;
+begin
+  Result := False;
+  AReason := '';
+  F := ExcludeTrailingPathDelimiter(Trim(AFolder));
+  if (F = '') or (AList < 0) or (AList > High(FLists)) then
+    Exit;
+  StoreCurrent;
+  Dst := FLists[AList];
+  for I := 0 to High(Dst) do
+    if SameText(Dst[I].Folder, F) then
+    begin
+      AReason := Dst[I].Name + ' is in "' + ListTitle(AList) + '" already';
+      Exit;
+    end;
+  if Length(Dst) >= MaxSortSlots then
+  begin
+    AReason := Format('"%s" is full (%d buttons)', [ListTitle(AList), MaxSortSlots]);
+    Exit;
+  end;
+  S := Default(TSortSlot);
+  S.Folder := F;
+  S.Name := FolderDisplayName(F);
+  S.Icon := '';
+  S.Pinned := False;
+  { The first colour that list doesn't use (as FirstFreeColor). }
+  S.Color := Low(TSlotColor);
+  for C := Low(TSlotColor) to High(TSlotColor) do
+  begin
+    Used := False;
+    for I := 0 to High(Dst) do
+      if Dst[I].Color = C then
+        Used := True;
+    if not Used then
+    begin
+      S.Color := C;
+      Break;
+    end;
+  end;
+  Dst := Copy(Dst, 0, Length(Dst));
+  Insert(S, Dst, EnsureRange(AIndex, 0, Length(Dst)));
+  PinnedFirst(Dst);
+  FLists[AList] := Dst;
+  if not FRapid then
+    FSlots := Copy(FLists[FCurrent], 0, Length(FLists[FCurrent]));
+  AddRecent(F);
+  Result := True;
 end;
 
 procedure TSortFolders.AddRecent(const AFolder: string);
