@@ -322,6 +322,10 @@ type
   { The panel's "..." corner of slot ASlot, or its "+" (ASlot = -1):
     the form shows the folder menu / dialog at AScreen. }
   TSortMenuEvent = procedure(ASlot: Integer; const AScreen: TPoint) of object;
+
+  { A folder in the list overview, as on the side panel (Dec 16 2026):
+    copy / move the image there, go into it, its menu. }
+  TListSlotAction = (lsaCopy, lsaMove, lsaOpen, lsaMenu);
   { 1.4 (Day 40): run a mouse / key action by its name; False: unknown. }
   TNamedActionEvent = function(const AName: string): Boolean of object;
 
@@ -593,6 +597,12 @@ type
       to the halves of side by side. }
     FBadgeMenuAtMs: Double;
     FBadgeMenuX, FBadgeMenuY: Integer;
+    { Dec 16 2026 (user): a right double-click on the sort panel's title
+      opens the list overview; a single right click opens the list's menu
+      once the double-click time is over (FTitleMenuAtMs, 0 = none
+      waiting; FTitleMenuPos: where). }
+    FTitleMenuAtMs: Double;
+    FTitleMenuPos: TPoint;
     FBadgeRightDown: Boolean;
     { 1.4 (user): the run of files sorted one after the other into one
       folder - a dynamic list moves that folder up once per run, for
@@ -1200,6 +1210,13 @@ type
     function SlotRecordIcon(const ASlot: TSortSlot; ASize: Integer): TBGRABitmap;
     { Shows list AList in the panel (the list overview). }
     procedure ShowSortList(AList: Integer);
+    { The large preview of any list's button (the list overview's hover):
+      the icon at its own size, at least 128, at most AMaxSize; nil = none. }
+    function SlotRecordPreview(const ASlot: TSortSlot; AMaxSize: Integer): TBGRABitmap;
+    { Button ASlot of list AList, as on the side panel: that list is
+      shown in the panel, then the image copied / moved there, its
+      folder opened, or its menu shown (at the mouse). }
+    procedure ListSlotAction(AList, ASlot: Integer; AAction: TListSlotAction);
     { The icons read (the form's slot menu shows the icon folder's). }
     property SortIcons: TSortIcons read FIcons;
     { Read the icon folder again (after the form changed it). }
@@ -5428,6 +5445,15 @@ begin
     FormCommand(cmdShowMenu, FBadgeMenuX, FBadgeMenuY, 0);
   end;
 
+  { The sort list title's single right click (Dec 16 2026): its menu,
+    now that no second click came. }
+  if (FTitleMenuAtMs > 0) and (NowMs >= FTitleMenuAtMs) then
+  begin
+    FTitleMenuAtMs := 0;
+    if Assigned(FOnSortMenu) then
+      FOnSortMenu(-2, FTitleMenuPos);
+  end;
+
   { 1.4: Double Commander's own messages (its cm_SendTree button). }
   if (NowMs - FFMEventPollMs >= 500) and (NowMs >= FPanelQuietUntil) then
   begin
@@ -5809,13 +5835,24 @@ begin
 
     { The title (Day 32, user): a double-click switches dynamic sorting. }
     ppTitle:
-      { Right click (Dec 15 2026): the list's menu - name, overview,
-        follow a folder (the form's, slot -2). }
+      { Right double-click (Dec 16 2026): the list overview at once (the
+        form's, slot -3). Right click (Dec 15 2026): the list's menu -
+        name, overview, follow a folder (slot -2), once the double-click
+        time is over (PumpDeliveries). }
       if (AButton = obRight) and Assigned(FOnSortMenu) and Assigned(FSurface) then
       begin
-        P := FSurface.ClientToScreen(Point(FPanel.PanelLeft, 0));
-        P.Y := Mouse.CursorPos.Y;
-        FOnSortMenu(-2, P);
+        if FTitleMenuAtMs > 0 then
+        begin
+          FTitleMenuAtMs := 0;
+          FOnSortMenu(-3, Mouse.CursorPos);
+        end
+        else
+        begin
+          P := FSurface.ClientToScreen(Point(FPanel.PanelLeft, 0));
+          P.Y := Mouse.CursorPos.Y;
+          FTitleMenuPos := P;
+          FTitleMenuAtMs := NowMs + FDoubleClickMs;
+        end;
       end
       else if AButton = obLeft then
       begin
@@ -6985,6 +7022,58 @@ begin
     FOnSortListsChanged(Self);
 end;
 
+function TMView.SlotRecordPreview(const ASlot: TSortSlot; AMaxSize: Integer): TBGRABitmap;
+const
+  IconPreviewMin = 128;
+var
+  Path: string;
+begin
+  Result := nil;
+  if (FIcons = nil) or not FIcons.Loaded then
+    Exit;
+  Path := SlotIconFileOf(ASlot);
+  if (Path = '') or not FIcons.Has(Path) then
+    Exit;
+  Result := FIcons.Bitmap(Path, Min(Max(FIcons.NativeSize(Path), IconPreviewMin), AMaxSize));
+end;
+
+procedure TMView.ListSlotAction(AList, ASlot: Integer; AAction: TListSlotAction);
+var
+  Folders: TSortFolders;
+begin
+  Folders := FConfig.SortFolders;
+  if Folders.Rapid then
+  begin
+    ShowStatus('Rapid sorting is on: switch it off to use the folder lists', 4000);
+    Exit;
+  end;
+  if AList <> Folders.ListIndex then
+  begin
+    if not Folders.ShowList(AList) then
+      Exit;
+    if Assigned(FPanel) then
+      FPanel.ScrollToTop;
+    SortFoldersChanged;
+  end;
+  if (ASlot < 0) or (ASlot >= Folders.Count) then
+    Exit;
+  case AAction of
+    lsaCopy, lsaMove:
+      begin
+        FFMShowSlot := -1;
+        SortCurrent(ASlot, AAction = lsaMove);
+      end;
+    lsaOpen:
+      begin
+        OpenSortFolder(ASlot);
+        FFMShowSlot := ASlot;     { shown in the file manager afterwards }
+      end;
+    lsaMenu:
+      if Assigned(FOnSortMenu) then
+        FOnSortMenu(ASlot, Mouse.CursorPos);
+  end;
+end;
+
 procedure TMView.ShowSortList(AList: Integer);
 begin
   if FConfig.SortFolders.Rapid then
@@ -7375,7 +7464,8 @@ begin
         begin
           Result.Title := 'List title';
           TutorAdd(Result, 'Left double-click', 'dynamic sorting on / off (used folders go up)');
-          TutorAdd(Result, 'Right click', 'name the list, all lists at a glance, follow a folder');
+          TutorAdd(Result, 'Right double-click', 'all lists at a glance (right drag down there: close)');
+          TutorAdd(Result, 'Right click', 'name the list, follow a folder, new list');
         end;
     else
       begin

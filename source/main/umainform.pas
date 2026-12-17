@@ -2219,10 +2219,16 @@ begin
   if Assigned(FSlotMenuWindow) and FSlotMenuWindow.Visible then
     FSlotMenuWindow.CloseMenu;
   Folders := FMView.Config.SortFolders;
-  { The header (Dec 15 2026): the list's own menu. }
+  { The header (Dec 15 2026): the list's own menu; its right double-click
+    (Dec 16 2026): the list overview. }
   if ASlot = -2 then
   begin
     ShowListMenu(AScreen);
+    Exit;
+  end;
+  if ASlot = -3 then
+  begin
+    HandleListOverviewClick(nil);
     Exit;
   end;
   if (ASlot >= Folders.Count) then
@@ -2675,7 +2681,8 @@ begin
     Exit;
   if FListOverview = nil then
     FListOverview := TListOverview.CreateFor(Self, FMView);
-  FListOverview.ShowOverview;
+  { Full screen (Dec 16 2026, user): in the middle of the screen. }
+  FListOverview.ShowOverview(FFullscreen);
 end;
 
 procedure TMainForm.HandleListFollowImageClick(Sender: TObject);

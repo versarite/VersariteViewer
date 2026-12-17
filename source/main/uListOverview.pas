@@ -33,7 +33,23 @@ unit uListOverview;
   - The wheel over a column scrolls it; over the headers (or with Shift)
     the columns scroll sideways, as does the scroll bar and a drag near
     the window's edge.
-  - Close button and Esc: hidden (kept for the next time).
+  - Every folder as on the side panel (Dec 16 2026, user): left
+    double-click copies the image there, right double-click moves it, a
+    wheel click or a sideways swipe within its column goes into the
+    folder (the window closes), a right click its menu (once the
+    double-click time is over); the mouse on it: its icon enlarged
+    beside the column. That list is shown in the panel first.
+  - A title dragged to the right within its own column (Dec 16 2026):
+    the window closes and the panel shows that list. (A drag released
+    over another column still moves the folder / the list there.)
+  - Folders dropped from a file manager: new buttons of the list they
+    are dropped on, before the folder they land on.
+  - See-through by [Sort] manager_transparency (%); in full screen it
+    opens in the middle of the screen.
+  - Close button, Esc, and the "down" gesture (Dec 16 2026, user: as in
+    the viewer - right button held, a drag of 40 px mostly downwards):
+    hidden (kept for the next time). The right-click menu therefore opens
+    when the right button comes up without a gesture.
   - Changed: drawn again (TMView tells the form after every list change
     and when icons arrive).
 
@@ -86,6 +102,11 @@ type
 
   TOverviewPart = (opNone, opHeader, opSlot, opColumn);
 
+  { What a left drag released now would do besides moving (Dec 16 2026):
+    go into the folder (a swipe within its column), show the list and
+    close (a title dragged right within its column). }
+  TDragIntent = (diNone, diSwipeOpen, diFlickShow);
+
   TOverviewHit = record
     Part: TOverviewPart;
     List: Integer;      { the column's list, -1 = none }
@@ -112,6 +133,18 @@ type
     FDragging: Boolean;
     FDropList, FDropSlot: Integer;  { where a drop would go }
     FMouse: TPoint;
+    { The right button (Dec 16 2026): held since FRightPt; FGestureDown:
+      the drag so far is the "down" gesture (release: close). }
+    FRightDown: Boolean;
+    FRightPt: TPoint;
+    FGestureDown: Boolean;
+    { A right click on a folder waits for a second one (move) before its
+      menu opens (Dec 16 2026). }
+    FRightTimer: TTimer;
+    FRightPending: Boolean;
+    FRightTarget: TOverviewHit;
+    FDoubleMs: Integer;
+    FIntent: TDragIntent;
     FMenuList: Integer;             { the column the popup menu is for }
     FNote: string;                  { the bottom line: a message ... }
     FNoteUntil: QWord;              { ... until then (GetTickCount64) }
@@ -130,6 +163,11 @@ type
     procedure DrawColumn(ACanvas: TCanvas; AList: Integer);
     procedure DropTarget(AX, AY: Integer);
     procedure FinishDrag(ACopy: Boolean);
+    procedure ResetDrag;
+    function DragIntent(AX, AY: Integer): TDragIntent;
+    procedure DrawPreview(ACanvas: TCanvas);
+    procedure RightTick(Sender: TObject);
+    procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
 
     procedure BoxPaint(Sender: TObject);
     procedure BoxMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -156,8 +194,9 @@ type
     destructor Destroy; override;
     { The lists changed (or icons arrived): drawn again. }
     procedure Changed;
-    { Shown, the current list's column in sight. }
-    procedure ShowOverview;
+    { Shown, the current list's column in sight; ACenter: in the middle
+      of the main window's screen (full screen). }
+    procedure ShowOverview(ACenter: Boolean = False);
   end;
 
 { Shared with the panel header's menu (umainform). True if changed. }
@@ -168,6 +207,9 @@ function FollowSortListFolder(AMView: TMView; AList: Integer; const ARoot: strin
 function FollowSortListDialog(AMView: TMView; AList: Integer): Boolean;
 
 implementation
+
+uses
+  uMouseEngine;
 
 const
   { Colours as the sort panel's (dark). }
@@ -181,6 +223,12 @@ const
   DropColor    = $0040C8FF;     { the drop mark (orange) }
   NoteColor    = $00303030;
   EdgeZone     = 32;            { px (scaled) at the sides: a drag scrolls }
+  { The "down" gesture, as the viewer's mouse engine has it. }
+  GestureMinDistance = 40;      { px (scaled) }
+  GestureDominance = 1.5;       { the main direction x the other }
+  SwipePx = 20;                 { a folder swiped this far sideways: into it }
+  FlickPx = 40;                 { a title dragged this far right: show, close }
+  PreviewMax = 256;             { the enlarged icon, at most (scaled) }
 
 function RenameSortList(AMView: TMView; AList: Integer): Boolean;
 var
@@ -285,6 +333,9 @@ begin
   OnMouseWheel := @FormWheel;
   OnClose := @FormCloseQuery;
   OnResize := @FormResized;
+  AllowDropFiles := True;
+  OnDropFiles := @FormDropFiles;
+  FDoubleMs := SystemDoubleClickMs;
 
   FBar := TScrollBar.Create(Self);
   FBar.Parent := Self;
@@ -307,6 +358,10 @@ begin
   FEdgeTimer.Enabled := False;
   FEdgeTimer.Interval := 40;
   FEdgeTimer.OnTimer := @EdgeTick;
+
+  FRightTimer := TTimer.Create(Self);
+  FRightTimer.Enabled := False;
+  FRightTimer.OnTimer := @RightTick;
 
   FBuffer := TBitmap.Create;
 end;
@@ -554,6 +609,7 @@ begin
   C.FillRect(Rect(0, 0, FBuffer.Width, FBuffer.Height));
   for L := 0 to ColumnCount - 1 do
     DrawColumn(C, L);
+  DrawPreview(C);
   { Reordering: a line between the columns where it would go. }
   if FDragging and (FPress.Part = opHeader) and (FDropList >= 0) then
   begin
@@ -573,13 +629,29 @@ begin
   end
   else
   begin
-    if FDragging and (FPress.Part = opSlot) then
+    if FGestureDown then
+      Line := 'release the right button: close'
+    else if FIntent = diSwipeOpen then
+      Line := 'release: go into this folder (the window closes)'
+    else if FIntent = diFlickShow then
+      Line := 'release: show this list in the panel (the window closes)'
+    else if FDragging and (FPress.Part = opSlot) then
       Line := 'drop on a list: move it there  -  hold Ctrl: copy  -  Esc: cancel'
     else if FDragging then
       Line := 'drop between two lists: the list goes there  -  Esc: cancel'
     else
-      Line := 'click a title: show that list  -  double-click: rename  -  drag a title: reorder'
-        + '  -  drag a folder: move it (Ctrl: copy)  -  right-click: more  -  Esc: close';
+      { What the mouse does where it is (Dec 16 2026: all of it was too
+        long for one line). }
+      case HitTest(FMouse.X, FMouse.Y).Part of
+        opSlot:
+          Line := 'double-click: left = copy, right = move  -  swipe sideways / wheel click: go into it'
+            + '  -  drag onto a list: move (Ctrl: copy)  -  right click: its menu';
+        opHeader:
+          Line := 'click: show this list  -  drag right: show it and close  -  drag onto another place:'
+            + ' reorder  -  double-click: rename  -  right click: more';
+      else
+        Line := 'drop folders from a file manager onto a list  -  right drag down / Esc: close';
+      end;
     C.Font.Color := DimColor;
   end;
   C.Brush.Style := bsClear;
@@ -663,7 +735,14 @@ begin
     else if Reason <> '' then
       ShowNote(Reason);
   end;
+  ResetDrag;
+end;
+
+procedure TListOverview.ResetDrag;
+begin
+  FEdgeTimer.Enabled := False;
   FDragging := False;
+  FIntent := diNone;
   FPress.Part := opNone;
   FDropList := -1;
   FDropSlot := -1;
@@ -672,15 +751,147 @@ begin
   FBox.Invalidate;
 end;
 
+function TListOverview.DragIntent(AX, AY: Integer): TDragIntent;
+var
+  Hit: TOverviewHit;
+  DX, DY: Integer;
+begin
+  Result := diNone;
+  if not FDragging then
+    Exit;
+  DX := AX - FPressPt.X;
+  DY := AY - FPressPt.Y;
+  if Abs(DY) >= Abs(DX) then
+    Exit;
+  { Only within its own column: over another one it is a move. }
+  Hit := HitTest(AX, AY);
+  if Hit.List <> FPress.List then
+    Exit;
+  if (FPress.Part = opSlot) and (Abs(DX) >= Sc(SwipePx)) then
+    Result := diSwipeOpen
+  else if (FPress.Part = opHeader) and (DX >= Sc(FlickPx)) then
+    Result := diFlickShow;
+end;
+
+{ The folder under the mouse: its icon enlarged beside its column (as the
+  side panel's preview). }
+procedure TListOverview.DrawPreview(ACanvas: TCanvas);
+var
+  Hit: TOverviewHit;
+  Slots: TSortSlots;
+  Pic: TBGRABitmap;
+  X, Y, First, B: Integer;
+begin
+  if FDragging or FRightDown then
+    Exit;
+  Hit := HitTest(FMouse.X, FMouse.Y);
+  if Hit.Part <> opSlot then
+    Exit;
+  Slots := Folders.ListSlots(Hit.List);
+  if (Hit.Slot < 0) or (Hit.Slot > High(Slots)) then
+    Exit;
+  Pic := FMView.SlotRecordPreview(Slots[Hit.Slot], Min(Sc(PreviewMax),
+    Max(16, ContentHeight - 2 * FPad)));
+  if Pic = nil then
+    Exit;
+  First := 0;
+  if Hit.List <= High(FColScroll) then
+    First := FColScroll[Hit.List];
+  B := Sc(4);
+  X := ColumnLeft(Hit.List) + FColW + FPad + B;
+  if X + Pic.Width + B > FBox.Width then
+    X := ColumnLeft(Hit.List) - FPad - B - Pic.Width;
+  X := Max(B, X);
+  Y := FPad + FHeaderH + (Hit.Slot - First) * FRowH + FRowH div 2 - Pic.Height div 2;
+  Y := EnsureRange(Y, FPad + B, Max(FPad + B, ContentHeight - Pic.Height - FPad - B));
+  ACanvas.Brush.Style := bsSolid;
+  ACanvas.Brush.Color := HeaderColor;
+  ACanvas.Pen.Color := DimColor;
+  ACanvas.Rectangle(X - B, Y - B, X + Pic.Width + B, Y + Pic.Height + B);
+  Pic.Draw(ACanvas, X, Y, False);
+end;
+
+procedure TListOverview.RightTick(Sender: TObject);
+begin
+  FRightTimer.Enabled := False;
+  if not FRightPending then
+    Exit;
+  FRightPending := False;
+  if FRightTarget.Part = opSlot then
+    FMView.ListSlotAction(FRightTarget.List, FRightTarget.Slot, lsaMenu);
+end;
+
+{ Folders from a file manager: new buttons of the list under the mouse,
+  before the folder they land on (on a title: on top). }
+procedure TListOverview.FormDropFiles(Sender: TObject; const FileNames: array of string);
+var
+  P: TPoint;
+  Hit: TOverviewHit;
+  I, Index, Added: Integer;
+  Reason, Last: string;
+begin
+  if Length(FileNames) = 0 then
+    Exit;
+  P := FBox.ScreenToClient(Mouse.CursorPos);
+  Hit := HitTest(P.X, P.Y);
+  if Hit.List < 0 then
+  begin
+    ShowNote('drop folders on a list');
+    Exit;
+  end;
+  case Hit.Part of
+    opSlot: Index := Hit.Slot;
+    opHeader: Index := 0;
+  else
+    Index := Length(Folders.ListSlots(Hit.List));
+  end;
+  Added := 0;
+  Last := '';
+  for I := 0 to High(FileNames) do
+  begin
+    { A drop is rare and made by hand: asking the disk here is fine. }
+    if not DirectoryExists(FileNames[I]) then
+    begin
+      Last := ExtractFileName(ExcludeTrailingPathDelimiter(FileNames[I])) + ' is not a folder';
+      Continue;
+    end;
+    if Folders.InsertFolder(Hit.List, Index + Added, FileNames[I], Reason) then
+      Inc(Added)
+    else
+      Last := Reason;
+  end;
+  if Added > 0 then
+  begin
+    FMView.SortFoldersChanged;
+    if Added = 1 then
+      ShowNote('1 folder added to "' + Folders.ListTitle(Hit.List) + '"')
+    else
+      ShowNote(Format('%d folders added to "%s"', [Added, Folders.ListTitle(Hit.List)]));
+  end
+  else if Last <> '' then
+    ShowNote(Last);
+  BringToFront;
+end;
+
 procedure TListOverview.BoxMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
   Hit: TOverviewHit;
 begin
   Hit := HitTest(X, Y);
+  { Right button: a gesture or (on release) the menu. }
   if Button = mbRight then
   begin
-    OpenMenu(Hit.List, FBox.ClientToScreen(Point(X, Y)));
+    FRightDown := True;
+    FRightPt := Point(X, Y);
+    FGestureDown := False;
+    Exit;
+  end;
+  { A wheel click on a folder: into it (as on the side panel). }
+  if (Button = mbMiddle) and (Hit.Part = opSlot) then
+  begin
+    FMView.ListSlotAction(Hit.List, Hit.Slot, lsaOpen);
+    Close;
     Exit;
   end;
   if Button <> mbLeft then
@@ -691,14 +902,35 @@ begin
     RenameSortList(FMView, Hit.List);
     Exit;
   end;
+  { A left double-click on a folder: the image copied there. }
+  if (ssDouble in Shift) and (Hit.Part = opSlot) then
+  begin
+    FPress.Part := opNone;
+    FMView.ListSlotAction(Hit.List, Hit.Slot, lsaCopy);
+    FBox.Invalidate;
+    Exit;
+  end;
   FPress := Hit;
   FPressPt := Point(X, Y);
   FDragging := False;
 end;
 
 procedure TListOverview.BoxMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  DX, DY: Integer;
+  Was: Boolean;
 begin
   FMouse := Point(X, Y);
+  if FRightDown and (ssRight in Shift) then
+  begin
+    DX := Abs(X - FRightPt.X);
+    DY := Y - FRightPt.Y;
+    Was := FGestureDown;
+    FGestureDown := (DY >= Sc(GestureMinDistance)) and (DY >= GestureDominance * DX);
+    if FGestureDown <> Was then
+      FBox.Invalidate;
+    Exit;
+  end;
   if (FPress.Part in [opHeader, opSlot]) and (ssLeft in Shift) then
   begin
     if (not FDragging) and (Max(Abs(X - FPressPt.X), Abs(Y - FPressPt.Y)) >= Sc(6)) then
@@ -706,6 +938,12 @@ begin
     if FDragging then
     begin
       DropTarget(X, Y);
+      FIntent := DragIntent(X, Y);
+      if FIntent <> diNone then
+      begin
+        FDropList := -1;          { no move mark: it would do something else }
+        FDropSlot := -1;
+      end;
       if (FPress.Part = opSlot) and (ssCtrl in Shift) then
         FBox.Cursor := crMultiDrag
       else
@@ -721,12 +959,71 @@ procedure TListOverview.BoxMouseUp(Sender: TObject; Button: TMouseButton;
 var
   Hit: TOverviewHit;
 begin
+  if Button = mbRight then
+  begin
+    if not FRightDown then
+      Exit;
+    FRightDown := False;
+    if FGestureDown then
+    begin
+      FGestureDown := False;
+      FBox.Invalidate;
+      Close;                          { the "down" gesture }
+    end
+    else if Max(Abs(X - FRightPt.X), Abs(Y - FRightPt.Y)) < Sc(GestureMinDistance) then
+    begin
+      Hit := HitTest(FRightPt.X, FRightPt.Y);
+      if Hit.Part = opSlot then
+      begin
+        { A folder: a second right click moves the image there; else its
+          menu, once the double-click time is over (RightTick). }
+        if FRightPending and (FRightTarget.Part = opSlot) and (FRightTarget.List = Hit.List)
+          and (FRightTarget.Slot = Hit.Slot) then
+        begin
+          FRightTimer.Enabled := False;
+          FRightPending := False;
+          FMView.ListSlotAction(Hit.List, Hit.Slot, lsaMove);
+          FBox.Invalidate;
+        end
+        else
+        begin
+          FRightTarget := Hit;
+          FRightPending := True;
+          FRightTimer.Enabled := False;
+          FRightTimer.Interval := Max(100, FDoubleMs);
+          FRightTimer.Enabled := True;
+        end;
+      end
+      else
+        OpenMenu(Hit.List, FBox.ClientToScreen(FRightPt));
+    end;
+    Exit;
+  end;
   if Button <> mbLeft then
     Exit;
   if FDragging then
   begin
-    DropTarget(X, Y);
-    FinishDrag(ssCtrl in Shift);
+    case DragIntent(X, Y) of
+      diSwipeOpen:
+        begin
+          Hit := FPress;
+          ResetDrag;
+          FMView.ListSlotAction(Hit.List, Hit.Slot, lsaOpen);
+          Close;
+        end;
+      diFlickShow:
+        begin
+          Hit := FPress;
+          ResetDrag;
+          FMView.ShowSortList(Hit.List);
+          Close;
+        end;
+    else
+      begin
+        DropTarget(X, Y);
+        FinishDrag(ssCtrl in Shift);
+      end;
+    end;
     Exit;
   end;
   Hit := HitTest(X, Y);
@@ -926,10 +1223,22 @@ begin
   FBox.Invalidate;
 end;
 
-procedure TListOverview.ShowOverview;
+procedure TListOverview.ShowOverview(ACenter: Boolean);
 var
-  X: Integer;
+  X, T: Integer;
+  R: TRect;
 begin
+  { See-through ([Sort] manager_transparency, %; read each time). }
+  T := EnsureRange(FMView.Config.ManagerTransparency, 0, 80);
+  AlphaBlend := T > 0;
+  AlphaBlendValue := Round(255 * (100 - T) / 100);
+  { Full screen: in the middle of that screen. }
+  if ACenter and (Owner is TCustomForm) and (TCustomForm(Owner).Monitor <> nil) then
+  begin
+    R := TCustomForm(Owner).Monitor.BoundsRect;
+    Left := R.Left + (R.Right - R.Left - Width) div 2;
+    Top := R.Top + (R.Bottom - R.Top - Height) div 2;
+  end;
   Show;
   SyncScroll;
   { The shown list's column in sight. }
