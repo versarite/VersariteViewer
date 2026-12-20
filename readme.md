@@ -14,7 +14,9 @@ early design phase - ChatGPT helped me greatly to unlock the capabilities of out
 
 **Status: Updates and fixes for release 1.4 (2026-12-19), the final version of VersariteViewer.**
 Left click on sort panel header opens quick selection list. Streamlines switching between sort lists. 
-Right click on sort panel header opens action menu (unchanged). 
+Right click on sort panel header opens action menu (unchanged).
+Tutor mode: double tap the left Alt key, and the current settings for the page are shown under the mouse cursor.
+Hit Alt again to close tutor mode.
 
 **Status: Updates and fixes for release 1.4 (2026-12-16), the final version of VersariteViewer.**
 Handling of externally deleted files (update of file list on demand)
