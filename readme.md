@@ -12,6 +12,10 @@ This project is educational. It should not only produce useful software, but ill
 agent-based coding on a simple subject to get from an idea to a satisfactory result. Claude and - in the
 early design phase - ChatGPT helped me greatly to unlock the capabilities of out-of-the-box Lazarus/FPC.
 
+**Status: Updates and fixes for release 1.4 (2026-12-16), the final version of VersariteViewer.**
+Handling of externally deleted files (update of file list on demand)
+Sort folders overview window (right double click on sort folder panel header) improves management of sorting lists
+
 **Status: release 1.4 (2026-11-17), the final version of VersariteViewer.**
 1.4 links VersariteViewer with **[Double Commander](https://doublecmd.sourceforge.io)** in both
 directions, on Windows and on Linux (see [What 1.4 brings](#what-14-brings) and
