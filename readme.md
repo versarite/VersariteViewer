@@ -12,6 +12,12 @@ This project is educational. It should not only produce useful software, but ill
 agent-based coding on a simple subject to get from an idea to a satisfactory result. Claude and - in the
 early design phase - ChatGPT helped me greatly to unlock the capabilities of out-of-the-box Lazarus/FPC.
 
+**Status: Updates and fixes for release 1.4 (2026-12-19), the final version of VersariteViewer.**
+Left click on sort panel header opens quick selection list. Streamlines switching between sort lists. 
+Right click on sort panel header opens action menu (unchanged).
+Tutor mode: double tap the left Alt key, and the current settings for the page are shown under the mouse cursor.
+Hit Alt again to close tutor mode.
+
 **Status: Updates and fixes for release 1.4 (2026-12-16), the final version of VersariteViewer.**
 Handling of externally deleted files (update of file list on demand)
 Sort folders overview window (right double click on sort folder panel header) improves management of sorting lists
