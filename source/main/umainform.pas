@@ -195,6 +195,8 @@ type
     FSlotMenuWindow: TSlotMenuWindow;
     { The folder lists at a glance (Dec 15 2026); made when first opened. }
     FListOverview: TListOverview;
+    { The list picker left of the panel (Dec 19 2026). }
+    FListPicker: TListPicker;
     FMoveTopItem, FMoveUpItem, FMoveDownItem: TMenuItem;
     { Rapid Selection on / off (Day 27, testers). }
     FRapidItem: TMenuItem;
@@ -362,6 +364,8 @@ type
     procedure HandleSortRenameClick(Sender: TObject);
     { The panel header's menu (Dec 15 2026): the list shown. }
     procedure ShowListMenu(const AScreen: TPoint);
+    { The title's left click (Dec 19 2026): all lists, to switch (TListPicker). }
+    procedure ShowListPicker(const AScreen: TPoint);
     procedure HandleListRenameClick(Sender: TObject);
     procedure HandleListOverviewClick(Sender: TObject);
     procedure HandleListFollowImageClick(Sender: TObject);
@@ -2231,6 +2235,11 @@ begin
     HandleListOverviewClick(nil);
     Exit;
   end;
+  if ASlot = -4 then
+  begin
+    ShowListPicker(AScreen);
+    Exit;
+  end;
   if (ASlot >= Folders.Count) then
     Exit;
   if ASlot < 0 then
@@ -2661,6 +2670,25 @@ begin
   end;
   FMenuOpen := True;
   FSlotMenuWindow.ShowMenu(FSortMenu.Items, AScreen.X - 2, AScreen.Y - 8);
+end;
+
+{ The list picker (Dec 19 2026, user: the right double-click on the title
+  is too slow for switching lists quickly): every list's title left of
+  the panel (TListPicker, uListOverview), the shown one marked; a click
+  shows that list and closes it. }
+procedure TMainForm.ShowListPicker(const AScreen: TPoint);
+begin
+  if (FMView = nil) or FMView.Config.SortFolders.Rapid then
+    Exit;
+  if FListPicker = nil then
+  begin
+    FListPicker := TListPicker.CreateFor(Self, FMView);
+    FListPicker.OnOverview := @HandleListOverviewClick;
+    FListPicker.OnClosed := @HandleSlotMenuClosed;
+  end;
+  FMView.ShowSortPanel(True);
+  FMenuOpen := True;
+  FListPicker.ShowAt(AScreen.X - 2, AScreen.Y - 8);
 end;
 
 procedure TMainForm.HandleListRenameClick(Sender: TObject);

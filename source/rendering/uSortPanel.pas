@@ -1508,7 +1508,8 @@ begin
       + LineEnding + 'double-click: off' + LineEnding + 'right double-click: all lists'
   else if FHover.Part = ppTitle then
   begin
-    Line := 'double-click: dynamic sorting' + LineEnding + '(folders used go up;'
+    Line := 'click: switch to another list' + LineEnding
+      + 'double-click: dynamic sorting' + LineEnding + '(folders used go up;'
       + LineEnding + 'pinned ones stay on top)'
       + LineEnding + 'right double-click: all lists'
       + LineEnding + 'right click: name, follow a folder';

@@ -54,7 +54,11 @@ unit uListOverview;
     and when icons arrive).
 
   Also here: the list operations both this window and the panel header's
-  menu use (RenameSortList, FollowSortListDialog).
+  menu use (RenameSortList, FollowSortListDialog), and TListPicker - the
+  small window left of the side panel that a left click on its title
+  opens (Dec 19 2026): every list's title on a row of its own soft
+  colour, the shown one marked; a click shows that list and closes it.
+  See-through as the side panel ([View] PanelOpacity).
 
   Does NOT
   --------
@@ -197,6 +201,41 @@ type
     { Shown, the current list's column in sight; ACenter: in the middle
       of the main window's screen (full screen). }
     procedure ShowOverview(ACenter: Boolean = False);
+  end;
+
+  { TListPicker: all lists, to switch quickly (Dec 19 2026, user: the
+    right double-click on the title was too slow for that). }
+
+  TListPicker = class(TForm)
+  private
+    FMView: TMView;
+    FScale: Double;
+    FRowH, FPad: Integer;
+    FHover: Integer;           { row under the mouse, -1 = none }
+    FFirst: Integer;           { rows scrolled away }
+    FRows: Integer;            { list rows + the overview row }
+    FOnOverview: TNotifyEvent;
+    FOnClosed: TNotifyEvent;
+    function Sc(AValue: Integer): Integer;
+    function RowAt(AY: Integer): Integer;
+    function VisibleRows: Integer;
+    procedure PickerPaint(Sender: TObject);
+    procedure PickerMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure PickerMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure PickerMouseLeave(Sender: TObject);
+    procedure PickerWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
+    procedure PickerKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure PickerDeactivate(Sender: TObject);
+  public
+    constructor CreateFor(AOwner: TComponent; AMView: TMView);
+    { Shown with its right edge at ARightX (the panel's left), its top
+      near AY (screen). }
+    procedure ShowAt(ARightX, AY: Integer);
+    procedure ClosePicker;
+    { The last row: the list overview. }
+    property OnOverview: TNotifyEvent read FOnOverview write FOnOverview;
+    property OnClosed: TNotifyEvent read FOnClosed write FOnClosed;
   end;
 
 { Shared with the panel header's menu (umainform). True if changed. }
@@ -1211,6 +1250,242 @@ begin
   end
   else
     ShowNote(Format('no new list: there are %d lists already', [MaxSortLists]));
+end;
+
+{ ---- TListPicker ---- }
+
+const
+  { Soft row colours (TColor = $BBGGRR), dark enough for light text;
+    repeated when there are more lists. }
+  PickerColors: array[0..7] of TColor = (
+    $00684E3C,   { blue }
+    $00466048,   { green }
+    $00405A6E,   { ochre }
+    $005E4466,   { violet }
+    $00585A3A,   { teal }
+    $0044466A,   { rust }
+    $00664E5A,   { plum }
+    $004E5E5E);  { olive grey }
+  PickerOverviewColor = $00303030;
+
+constructor TListPicker.CreateFor(AOwner: TComponent; AMView: TMView);
+begin
+  inherited CreateNew(AOwner);
+  FMView := AMView;
+  FScale := Max(1.0, Screen.PixelsPerInch / 96);
+  FRowH := Sc(30);
+  FPad := Sc(10);
+  FHover := -1;
+  BorderStyle := bsNone;
+  FormStyle := fsStayOnTop;
+  ShowInTaskBar := stNever;
+  Color := $00100C0C;            { the side panel's (12, 12, 16) }
+  KeyPreview := True;
+  OnPaint := @PickerPaint;
+  OnMouseMove := @PickerMouseMove;
+  OnMouseUp := @PickerMouseUp;
+  OnMouseLeave := @PickerMouseLeave;
+  OnMouseWheel := @PickerWheel;
+  OnKeyDown := @PickerKey;
+  OnDeactivate := @PickerDeactivate;
+end;
+
+function TListPicker.Sc(AValue: Integer): Integer;
+begin
+  Result := Round(AValue * FScale);
+end;
+
+function TListPicker.VisibleRows: Integer;
+begin
+  Result := Max(1, ClientHeight div FRowH);
+end;
+
+function TListPicker.RowAt(AY: Integer): Integer;
+begin
+  Result := -1;
+  if (AY < 0) or (AY >= ClientHeight) then
+    Exit;
+  Result := AY div FRowH + FFirst;
+  if Result >= FRows then
+    Result := -1;
+end;
+
+procedure TListPicker.ShowAt(ARightX, AY: Integer);
+var
+  Folders: TSortFolders;
+  I, W, MaxH: Integer;
+  R: TRect;
+  Line: string;
+begin
+  Folders := FMView.Config.SortFolders;
+  FRows := Folders.ListCount + 1;
+  FFirst := 0;
+  FHover := -1;
+  { As see-through as the side panel ([View] PanelOpacity, %). }
+  AlphaBlend := FMView.Config.PanelOpacity < 100;
+  AlphaBlendValue := Round(255 * EnsureRange(FMView.Config.PanelOpacity, 20, 100) / 100);
+  { Wide enough for the longest title. }
+  Canvas.Font.Height := -Sc(14);
+  Canvas.Font.Style := [fsBold];
+  W := Sc(160);
+  for I := 0 to Folders.ListCount - 1 do
+  begin
+    Line := IntToStr(I + 1) + '   ' + Folders.ListTitle(I) + '  *';
+    W := Max(W, Canvas.TextWidth(Line) + 3 * FPad);
+  end;
+  W := Min(W, Sc(420));
+  R := Screen.MonitorFromPoint(Point(ARightX, AY)).WorkareaRect;
+  MaxH := Max(FRowH, ((R.Bottom - R.Top) div FRowH) * FRowH);
+  SetBounds(ARightX - W, 0, W, Min(FRows * FRowH, MaxH));
+  Top := EnsureRange(AY, R.Top, Max(R.Top, R.Bottom - Height));
+  Left := Max(R.Left, Left);
+  { The shown list in sight. }
+  if Folders.ListIndex >= VisibleRows then
+    FFirst := Folders.ListIndex - VisibleRows + 1;
+  Show;
+  SetFocus;
+  Invalidate;
+end;
+
+procedure TListPicker.ClosePicker;
+begin
+  if not Visible then
+    Exit;
+  Hide;
+  if Assigned(FOnClosed) then
+    FOnClosed(Self);
+end;
+
+procedure TListPicker.PickerPaint(Sender: TObject);
+var
+  Folders: TSortFolders;
+  I, Row, Y: Integer;
+  R: TRect;
+  C: TColor;
+  Line: string;
+begin
+  Folders := FMView.Config.SortFolders;
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := Color;
+  Canvas.FillRect(ClientRect);
+  Canvas.Font.Height := -Sc(14);
+  for Row := FFirst to FRows - 1 do
+  begin
+    Y := (Row - FFirst) * FRowH;
+    if Y >= ClientHeight then
+      Break;
+    R := Rect(0, Y, ClientWidth, Y + FRowH);
+    if Row < Folders.ListCount then
+      C := PickerColors[Row mod Length(PickerColors)]
+    else
+      C := PickerOverviewColor;
+    if Row = FHover then
+      { Lighter under the mouse. }
+      C := RGBToColor(Min(255, Red(C) + 40), Min(255, Green(C) + 40), Min(255, Blue(C) + 40));
+    Canvas.Brush.Color := C;
+    Canvas.FillRect(Rect(R.Left, R.Top + 1, R.Right, R.Bottom - 1));
+    Canvas.Brush.Style := bsClear;
+    if Row < Folders.ListCount then
+    begin
+      I := Row;
+      { The shown list: a bright bar at the left, bold. }
+      if I = Folders.ListIndex then
+      begin
+        Canvas.Brush.Style := bsSolid;
+        Canvas.Brush.Color := $0040C8FF;
+        Canvas.FillRect(Rect(R.Left, R.Top + 1, R.Left + Sc(4), R.Bottom - 1));
+        Canvas.Brush.Style := bsClear;
+        Canvas.Font.Style := [fsBold];
+      end
+      else
+        Canvas.Font.Style := [];
+      Canvas.Font.Color := $00EBEBEB;
+      Line := IntToStr(I + 1) + '   ' + Folders.ListTitle(I);
+      Canvas.TextRect(Rect(R.Left + FPad, R.Top, R.Right - FPad, R.Bottom), R.Left + FPad,
+        R.Top + (FRowH - Canvas.TextHeight('Ag')) div 2, Line);
+      { Dynamic: the side panel's red star. }
+      if Folders.ListDynamic(I) then
+      begin
+        Canvas.Font.Color := $005A5AFF;
+        Canvas.TextOut(Min(R.Right - FPad - Canvas.TextWidth('*'),
+          R.Left + FPad + Canvas.TextWidth(Line) + Sc(6)),
+          R.Top + (FRowH - Canvas.TextHeight('Ag')) div 2, '*');
+      end;
+    end
+    else
+    begin
+      Canvas.Font.Style := [];
+      Canvas.Font.Color := $00B0B0B0;
+      Canvas.TextOut(R.Left + FPad, R.Top + (FRowH - Canvas.TextHeight('Ag')) div 2,
+        'All folder lists ...');
+    end;
+    Canvas.Brush.Style := bsSolid;
+  end;
+end;
+
+procedure TListPicker.PickerMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  Row: Integer;
+begin
+  Row := RowAt(Y);
+  if Row <> FHover then
+  begin
+    FHover := Row;
+    Invalidate;
+  end;
+end;
+
+procedure TListPicker.PickerMouseLeave(Sender: TObject);
+begin
+  if FHover <> -1 then
+  begin
+    FHover := -1;
+    Invalidate;
+  end;
+end;
+
+procedure TListPicker.PickerMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  Row: Integer;
+begin
+  if Button <> mbLeft then
+  begin
+    ClosePicker;
+    Exit;
+  end;
+  Row := RowAt(Y);
+  if Row < 0 then
+    Exit;
+  ClosePicker;
+  if Row < FMView.Config.SortFolders.ListCount then
+    FMView.ShowSortList(Row)
+  else if Assigned(FOnOverview) then
+    FOnOverview(Self);
+end;
+
+procedure TListPicker.PickerWheel(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  Handled := True;
+  FFirst := EnsureRange(FFirst - Sign(WheelDelta), 0, Max(0, FRows - VisibleRows));
+  FHover := RowAt(ScreenToClient(Mouse.CursorPos).Y);
+  Invalidate;
+end;
+
+procedure TListPicker.PickerKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key = VK_ESCAPE then
+  begin
+    Key := 0;
+    ClosePicker;
+  end;
+end;
+
+procedure TListPicker.PickerDeactivate(Sender: TObject);
+begin
+  { A click elsewhere: gone. }
+  ClosePicker;
 end;
 
 { ---- public ---- }

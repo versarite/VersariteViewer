@@ -603,6 +603,11 @@ type
       waiting; FTitleMenuPos: where). }
     FTitleMenuAtMs: Double;
     FTitleMenuPos: TPoint;
+    { Dec 19 2026 (user): a single left click on the title opens the list
+      picker beside the panel (the form's, slot -4) once the double-click
+      time is over - a double-click still switches dynamic sorting. }
+    FTitlePickAtMs: Double;
+    FTitlePickPos: TPoint;
     FBadgeRightDown: Boolean;
     { 1.4 (user): the run of files sorted one after the other into one
       folder - a dynamic list moves that folder up once per run, for
@@ -5454,6 +5459,14 @@ begin
       FOnSortMenu(-2, FTitleMenuPos);
   end;
 
+  { The title's single left click (Dec 19 2026): the list picker. }
+  if (FTitlePickAtMs > 0) and (NowMs >= FTitlePickAtMs) then
+  begin
+    FTitlePickAtMs := 0;
+    if Assigned(FOnSortMenu) then
+      FOnSortMenu(-4, FTitlePickPos);
+  end;
+
   { 1.4: Double Commander's own messages (its cm_SendTree button). }
   if (NowMs - FFMEventPollMs >= 500) and (NowMs >= FPanelQuietUntil) then
   begin
@@ -5857,11 +5870,24 @@ begin
       else if AButton = obLeft then
       begin
         if SecondSlotClick(-5000, AButton) then
-          SetSortListDynamic(not SortListDynamic)
+        begin
+          FTitlePickAtMs := 0;          { a double-click: no picker }
+          SetSortListDynamic(not SortListDynamic);
+        end
         else
         begin
           FPanel.FooterText := 'double-click the title:' + LineEnding + 'dynamic sorting on / off';
           UpdatePanel;
+          { A single click (Dec 19 2026): all lists beside the panel, to
+            switch to one - once no second click came. }
+          if Assigned(FOnSortMenu) and Assigned(FSurface) and (not FConfig.SortFolders.Rapid)
+            and (FConfig.SortFolders.ListCount > 1) then
+          begin
+            P := FSurface.ClientToScreen(Point(FPanel.PanelLeft, 0));
+            P.Y := Mouse.CursorPos.Y;
+            FTitlePickPos := P;
+            FTitlePickAtMs := NowMs + FDoubleClickMs;
+          end;
         end;
       end;
 
@@ -7463,6 +7489,7 @@ begin
       ppTitle:
         begin
           Result.Title := 'List title';
+          TutorAdd(Result, 'Left click', 'all lists beside the panel: click one to switch to it');
           TutorAdd(Result, 'Left double-click', 'dynamic sorting on / off (used folders go up)');
           TutorAdd(Result, 'Right double-click', 'all lists at a glance (right drag down there: close)');
           TutorAdd(Result, 'Right click', 'name the list, follow a folder, new list');
