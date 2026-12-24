@@ -12,6 +12,14 @@ This project is educational. It should not only produce useful software, but ill
 agent-based coding on a simple subject to get from an idea to a satisfactory result. Claude and - in the
 early design phase - ChatGPT helped me greatly to unlock the capabilities of out-of-the-box Lazarus/FPC.
 
+**Status: Updates and fixes for release 1.4 (2026-12-23), the final version of VersariteViewer.**
+Redo (R / Ctrl+Y), currently not that useful, more important in future lab version
+Archive mode (Double Commander only): copy/move selected series into numbered physical folders
+ini: [Directories] section at the top, [Sort] lists last (better organization)
+Side by side: DC placed under VV, its original size restored afterwards
+Folder list window (the virtual file manager): create new list right of a column, multi-select and drag
+Multipage Tiff support (possibly limited, only tested on Thorlabs camera Tiff videos)
+
 **Status: Updates and fixes for release 1.4 (2026-12-19), the final version of VersariteViewer.**
 Left click on sort panel header opens quick selection list. Streamlines switching between sort lists. 
 Right click on sort panel header opens action menu (unchanged).
