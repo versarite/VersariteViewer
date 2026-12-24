@@ -54,6 +54,14 @@ unit uFijiLink;
   - A quick view (the full image not loaded yet) or a reduced copy of a
     huge image goes as it is, its scale corrected for its size; the note
     says so.
+  - A multipage TIFF movie (uTiffContainer; Dec 23 2026, user) shown as
+    the movie - its frames not opened in the side panel - goes whole:
+    "Save original to Fiji" hands Fiji the file itself (no copy), and
+    then sets it up as a movie there: its frames as time points (not z),
+    the frame interval and playing speed from the movie's frame times,
+    and the image's scale, if it has one. A single frame picked in the
+    side panel goes as before, as one image. "Save screen to Fiji" stays
+    the picture shown.
 
   Does NOT
   --------
@@ -128,6 +136,7 @@ uses
   uEdition,
   uFijiFind,
   uFijiChannel,
+  uContainers,
   uMeasureLine;
 
 const
@@ -603,6 +612,100 @@ begin
   end;
 end;
 
+{ A movie TIFF shown as the movie ('movie.tif|Movie', no frame of it
+  picked): the whole file to Fiji, as a movie there. False if the image
+  shown isn't one (then the image goes as usual). }
+function MovieToFiji(const AImageName: string): Boolean;
+const
+  MovieId = 'Movie';
+var
+  FileName, Id, Reply, Fiji, Err, Note, Macro, UnitText: string;
+  Frames: TContainerEntryArray;
+  UmX, UmY, Interval, Fps: Double;
+  FS: TFormatSettings;
+  Scaled: Boolean;
+
+  function N(AValue: Double): string;
+  begin
+    Result := FormatFloat('0.######', AValue, FS);
+  end;
+
+begin
+  Result := False;
+  if not SplitVirtual(AImageName, FileName, Id) or not SameText(Id, MovieId) then
+    Exit;
+  if not (SameText(ExtractFileExt(FileName), '.tif') or SameText(ExtractFileExt(FileName), '.tiff')) then
+    Exit;
+  if not FileExists(FileName) then
+    Exit;
+  if not ListContainerEntries(AImageName, Frames) or (Length(Frames) < 2) then
+    Exit;
+  Result := True;
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  { The frame interval: from the frames' times (recorded, or the ini's
+    frame rate). }
+  Interval := (Frames[High(Frames)].Time - Frames[0].Time) / (Length(Frames) - 1);
+  if Interval <= 0 then
+    Interval := 0.1;
+  Fps := 1 / Interval;
+  Scaled := ImageUm(AImageName, ShownImageWidth, ShownImageHeight, UmX, UmY);
+  if Scaled then
+    UnitText := Format('unit=micron pixel_width=%s pixel_height=%s', [N(UmX), N(UmY)])
+  else
+    UnitText := 'unit=pixel pixel_width=1 pixel_height=1';
+  { Frames as time points, the interval, the playing speed. }
+  Macro := Format('run("Properties...", "channels=1 slices=1 frames=%d %s voxel_depth=1 '
+    + 'frame=[%s sec]"); Stack.setFrameRate(%s);', [Length(Frames), UnitText, N(Interval), N(Fps)]);
+  WriteLabPathFile;
+  Screen.Cursor := crHourGlass;
+  try
+    case FijiSend('OPEN ' + FileName, Reply) of
+      faOk:
+        begin
+          Note := Format('Sent to Fiji: %s, the whole movie (%d frames, %s fps)',
+            [ExtractFileName(FileName), Length(Frames), FormatFloat('0.##', Fps)]);
+          case FijiSend('EVAL ' + FijiEscape(Macro), Reply) of
+            faOk: ;
+            faError: Note := Note + ' (not set up as a movie: ' + Reply + ')';
+          end;
+          InstallFijiScripts(StoredFijiPath);
+        end;
+      faError:
+        begin
+          ViewerNote('Fiji answered: ' + Reply, 6000);
+          Exit;
+        end;
+    else
+      if (FijiStartedAt <> 0) and (GetTickCount64 - FijiStartedAt < FijiStartingMs) then
+      begin
+        ViewerNote('Fiji is still starting - try again in a moment', 4000);
+        Exit;
+      end;
+      Fiji := FijiProgram;
+      if Fiji = '' then
+      begin
+        ViewerNote('Fiji not found (set [Fiji] Path in the settings)', 6000);
+        Exit;
+      end;
+      InstallFijiScripts(Fiji);
+      if not StartProgram(Fiji, FileName, Err) then
+      begin
+        ViewerNote('Fiji: ' + Err, 6000);
+        Exit;
+      end;
+      FijiStartedAt := GetTickCount64;
+      Note := 'Fiji started with the whole movie ' + ExtractFileName(FileName)
+        + ' (as a z stack: send it again once Fiji is up for the frame times and scale)';
+    end;
+  finally
+    Screen.Cursor := crDefault;
+  end;
+  if Scaled then
+    Note := Note + Format('  (%s µm/px)', [FormatFloat('0.####', UmX)]);
+  ViewerNote(Note, 6000);
+end;
+
 { "Save original to Fiji": the image's own pixels. }
 procedure OriginalToFiji(AViewer: TObject);
 var
@@ -614,6 +717,9 @@ var
   Rois: string;
   RoiCount: Integer;
 begin
+  { A movie TIFF as a movie: the whole file. }
+  if MovieToFiji(ShownImageName) then
+    Exit;
   if not GetImagePixels(Bmp, ImageName, SourceName, Folder, Err, FullW, FullH, Quick) then
   begin
     ViewerNote('Save original to Fiji: ' + Err, 4000);

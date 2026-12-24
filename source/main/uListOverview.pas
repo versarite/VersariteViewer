@@ -150,6 +150,14 @@ type
     FDoubleMs: Integer;
     FIntent: TDragIntent;
     FMenuList: Integer;             { the column the popup menu is for }
+    { Dec 24 2026 (user): several folders of one list selected - Shift +
+      left click (on / off each), or both buttons held while the mouse
+      goes over them; a drag of one of them moves (Ctrl: copies) them all.
+      Kept by folder path (the list may reorder: pinned ones first). }
+    FSelList: Integer;              { -1 = nothing selected }
+    FSelFolders: TStringList;
+    FSweep: Boolean;                { both buttons held: selecting }
+    FSelectClickMs: QWord;          { the last Shift + click: no double-click with it }
     FNote: string;                  { the bottom line: a message ... }
     FNoteUntil: QWord;              { ... until then (GetTickCount64) }
 
@@ -166,6 +174,14 @@ type
     procedure DrawAll;
     procedure DrawColumn(ACanvas: TCanvas; AList: Integer);
     procedure DropTarget(AX, AY: Integer);
+    { Selection (Dec 24 2026). }
+    function IsSelected(AList, ASlot: Integer): Boolean;
+    procedure SelectSlot(AList, ASlot: Integer; AOn, AToggle: Boolean);
+    procedure ClearSelection;
+    procedure SelectionNote;
+    { The selected folders onto AToList before its folder AToSlot (Length:
+      at the end), in their order; the number done. }
+    function TransferSelection(AToList, AToSlot: Integer; ACopy: Boolean; out AReason: string): Integer;
     procedure FinishDrag(ACopy: Boolean);
     procedure ResetDrag;
     function DragIntent(AX, AY: Integer): TDragIntent;
@@ -188,6 +204,7 @@ type
 
     procedure MenuShowClick(Sender: TObject);
     procedure MenuRenameClick(Sender: TObject);
+    procedure MenuNewRightClick(Sender: TObject);
     procedure MenuFollowImageClick(Sender: TObject);
     procedure MenuFollowChooseClick(Sender: TObject);
     procedure MenuFollowStopClick(Sender: TObject);
@@ -257,6 +274,7 @@ const
   HeaderColor  = $00383838;
   CurrentColor = $00684A28;     { the shown list's header (blue-ish) }
   HoverColor   = $00444444;
+  SelectColor  = $00805A2C;     { selected folders (Dec 24 2026; blue) }
   TextColor    = $00EBEBEB;
   DimColor     = $00A0A0A0;
   DropColor    = $0040C8FF;     { the drop mark (orange) }
@@ -392,6 +410,9 @@ begin
   FBox.OnMouseLeave := @BoxMouseLeave;
 
   FMenu := TPopupMenu.Create(Self);
+  FSelList := -1;
+  FSelFolders := TStringList.Create;
+  FSelFolders.CaseSensitive := False;
 
   FEdgeTimer := TTimer.Create(Self);
   FEdgeTimer.Enabled := False;
@@ -408,6 +429,7 @@ end;
 destructor TListOverview.Destroy;
 begin
   FBuffer.Free;
+  FSelFolders.Free;
   inherited Destroy;
 end;
 
@@ -582,7 +604,13 @@ begin
     if Y + FRowH > ContentHeight - FPad then
       Break;
     R := Rect(X0, Y, X0 + FColW, Y + FRowH);
-    if FDragging and (FPress.Part = opSlot) and (FPress.List = AList) and (FPress.Slot = I) then
+    if IsSelected(AList, I) then
+    begin
+      ACanvas.Brush.Style := bsSolid;
+      ACanvas.Brush.Color := SelectColor;
+      ACanvas.FillRect(R);
+    end
+    else if FDragging and (FPress.Part = opSlot) and (FPress.List = AList) and (FPress.Slot = I) then
     begin
       ACanvas.Brush.Style := bsSolid;
       ACanvas.Brush.Color := HoverColor;
@@ -674,6 +702,10 @@ begin
       Line := 'release: go into this folder (the window closes)'
     else if FIntent = diFlickShow then
       Line := 'release: show this list in the panel (the window closes)'
+    else if FDragging and (FPress.Part = opSlot) and IsSelected(FPress.List, FPress.Slot)
+      and (FSelFolders.Count > 1) then
+      Line := Format('drop on a list: the %d selected folders move there  -  hold Ctrl: copy  -  Esc: cancel',
+        [FSelFolders.Count])
     else if FDragging and (FPress.Part = opSlot) then
       Line := 'drop on a list: move it there  -  hold Ctrl: copy  -  Esc: cancel'
     else if FDragging then
@@ -683,8 +715,9 @@ begin
         long for one line). }
       case HitTest(FMouse.X, FMouse.Y).Part of
         opSlot:
-          Line := 'double-click: left = copy, right = move  -  swipe sideways / wheel click: go into it'
-            + '  -  drag onto a list: move (Ctrl: copy)  -  right click: its menu';
+          Line := 'double-click: left = copy, right = move  -  swipe / wheel click: go into it'
+            + '  -  drag onto a list: move (Ctrl: copy)  -  Shift+click or both buttons: select several'
+            + '  -  right click: menu';
         opHeader:
           Line := 'click: show this list  -  drag right: show it and close  -  drag onto another place:'
             + ' reorder  -  double-click: rename  -  right click: more';
@@ -741,8 +774,8 @@ end;
 
 procedure TListOverview.FinishDrag(ACopy: Boolean);
 var
-  Reason, SlotName: string;
-  ToList: Integer;
+  Reason, SlotName, Verb, Line: string;
+  ToList, N: Integer;
 begin
   FEdgeTimer.Enabled := False;
   if FPress.Part = opHeader then
@@ -754,10 +787,35 @@ begin
         Dec(ToList);                     { the gap after it: one place less }
       if ToList <> FPress.List then
       begin
+        ClearSelection;           { its list number changes }
         Folders.MoveList(FPress.List, ToList);
         FMView.SortFoldersChanged;
       end;
     end;
+  end
+  else if (FPress.Part = opSlot) and (FDropList >= 0) and (FDropSlot >= 0)
+    and IsSelected(FPress.List, FPress.Slot) and (FSelFolders.Count > 1) then
+  begin
+    { Several (Dec 24 2026): all selected ones. }
+    N := TransferSelection(FDropList, FDropSlot, ACopy, Reason);
+    if N > 0 then
+    begin
+      FMView.SortFoldersChanged;
+      if ACopy then
+        Verb := 'copied'
+      else
+        Verb := 'moved';
+      if FDropList <> FPress.List then
+        Line := Format('%d folders %s to "%s"', [N, Verb, Folders.ListTitle(FDropList)])
+      else
+        Line := Format('%d folders moved', [N]);
+      if Reason <> '' then
+        Line := Line + '  (' + Reason + ')';
+      ShowNote(Line);
+      ClearSelection;
+    end
+    else if Reason <> '' then
+      ShowNote(Reason);
   end
   else if (FPress.Part = opSlot) and (FDropList >= 0) and (FDropSlot >= 0) then
   begin
@@ -775,6 +833,141 @@ begin
       ShowNote(Reason);
   end;
   ResetDrag;
+end;
+
+{ ---- Several folders (Dec 24 2026, user) ---- }
+
+function TListOverview.IsSelected(AList, ASlot: Integer): Boolean;
+var
+  Slots: TSortSlots;
+begin
+  Result := False;
+  if (AList <> FSelList) or (FSelFolders.Count = 0) then
+    Exit;
+  Slots := Folders.ListSlots(AList);
+  if (ASlot < 0) or (ASlot > High(Slots)) then
+    Exit;
+  Result := FSelFolders.IndexOf(Slots[ASlot].Folder) >= 0;
+end;
+
+{ AOn: selected (AToggle: switched instead). Another list's folder: the
+  selection starts again there. }
+procedure TListOverview.SelectSlot(AList, ASlot: Integer; AOn, AToggle: Boolean);
+var
+  Slots: TSortSlots;
+  I: Integer;
+begin
+  Slots := Folders.ListSlots(AList);
+  if (ASlot < 0) or (ASlot > High(Slots)) then
+    Exit;
+  if AList <> FSelList then
+  begin
+    FSelFolders.Clear;
+    FSelList := AList;
+  end;
+  I := FSelFolders.IndexOf(Slots[ASlot].Folder);
+  if AToggle then
+    AOn := I < 0;
+  if AOn and (I < 0) then
+    FSelFolders.Add(Slots[ASlot].Folder)
+  else if (not AOn) and (I >= 0) then
+    FSelFolders.Delete(I);
+  if FSelFolders.Count = 0 then
+    FSelList := -1;
+  SelectionNote;
+  FBox.Invalidate;
+end;
+
+procedure TListOverview.ClearSelection;
+begin
+  if FSelFolders.Count = 0 then
+    Exit;
+  FSelFolders.Clear;
+  FSelList := -1;
+  FBox.Invalidate;
+end;
+
+procedure TListOverview.SelectionNote;
+begin
+  if FSelFolders.Count = 1 then
+    ShowNote('1 folder selected  -  Shift + click: more  -  drag it onto a list: move (Ctrl: copy)')
+  else if FSelFolders.Count > 1 then
+    ShowNote(Format('%d folders selected  -  drag one of them onto a list: all move (Ctrl: copy)'
+      + '  -  click elsewhere / Esc: none', [FSelFolders.Count]))
+  else
+    ShowNote('nothing selected');
+end;
+
+{ One at a time, each before the same folder of the target (the one at
+  AToSlot now, not selected itself), so they keep their order; by path,
+  since the list reorders (pinned folders first). }
+function TListOverview.TransferSelection(AToList, AToSlot: Integer; ACopy: Boolean;
+  out AReason: string): Integer;
+var
+  Src, Dst: TSortSlots;
+  Order: TStringList;
+  Anchor, Why: string;
+  I, J, From, ToIdx: Integer;
+
+  function IndexOfFolder(const ASlots: TSortSlots; const AFolder: string): Integer;
+  var
+    K: Integer;
+  begin
+    for K := 0 to High(ASlots) do
+      if SameText(ASlots[K].Folder, AFolder) then
+        Exit(K);
+    Result := -1;
+  end;
+
+begin
+  Result := 0;
+  AReason := '';
+  if (FSelList < 0) or (AToList < 0) then
+    Exit;
+  if (AToList = FSelList) and ACopy then
+  begin
+    AReason := 'they are in this list already';
+    Exit;
+  end;
+  { The selected ones in the list's order. }
+  Order := TStringList.Create;
+  try
+    Src := Folders.ListSlots(FSelList);
+    for I := 0 to High(Src) do
+      if FSelFolders.IndexOf(Src[I].Folder) >= 0 then
+        Order.Add(Src[I].Folder);
+    { The target's folder they go in front of: the first one from AToSlot
+      on that isn't selected ('' = the end). }
+    Dst := Folders.ListSlots(AToList);
+    Anchor := '';
+    for J := Max(0, AToSlot) to High(Dst) do
+      if (AToList <> FSelList) or (FSelFolders.IndexOf(Dst[J].Folder) < 0) then
+      begin
+        Anchor := Dst[J].Folder;
+        Break;
+      end;
+    for I := 0 to Order.Count - 1 do
+    begin
+      From := IndexOfFolder(Folders.ListSlots(FSelList), Order[I]);
+      if From < 0 then
+        Continue;
+      Dst := Folders.ListSlots(AToList);
+      if Anchor = '' then
+        ToIdx := Length(Dst)
+      else
+      begin
+        ToIdx := IndexOfFolder(Dst, Anchor);
+        if ToIdx < 0 then
+          ToIdx := Length(Dst);
+      end;
+      if Folders.TransferSlot(FSelList, From, AToList, ToIdx, ACopy, Why) then
+        Inc(Result)
+      else if Why <> '' then
+        AReason := Why;
+    end;
+  finally
+    Order.Free;
+  end;
 end;
 
 procedure TListOverview.ResetDrag;
@@ -918,6 +1111,22 @@ var
   Hit: TOverviewHit;
 begin
   Hit := HitTest(X, Y);
+  { Both buttons held (Dec 24 2026, user): the folders the mouse goes over
+    are selected; nothing else happens until both are up. }
+  if ((Button = mbRight) and (ssLeft in Shift)) or ((Button = mbLeft) and (ssRight in Shift)) then
+  begin
+    FSweep := True;
+    FRightDown := False;
+    FGestureDown := False;
+    FRightPending := False;
+    FRightTimer.Enabled := False;
+    if FDragging then
+      ResetDrag;
+    FPress.Part := opNone;
+    if Hit.Part = opSlot then
+      SelectSlot(Hit.List, Hit.Slot, True, False);
+    Exit;
+  end;
   { Right button: a gesture or (on release) the menu. }
   if Button = mbRight then
   begin
@@ -935,6 +1144,11 @@ begin
   end;
   if Button <> mbLeft then
     Exit;
+  { A press soon after a Shift + click (selecting, then dragging) is no
+    double-click: it would copy the image there. }
+  if (ssDouble in Shift) and ((ssShift in Shift)
+    or (GetTickCount64 - FSelectClickMs < QWord(Max(100, FDoubleMs)) + 100)) then
+    Exclude(Shift, ssDouble);
   if (ssDouble in Shift) and (Hit.Part = opHeader) then
   begin
     FPress.Part := opNone;
@@ -952,14 +1166,29 @@ begin
   FPress := Hit;
   FPressPt := Point(X, Y);
   FDragging := False;
+  { The selection stays for now: this press may become the start of a
+    two-button selection, or a drag of a selected folder. }
 end;
 
 procedure TListOverview.BoxMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
 var
   DX, DY: Integer;
   Was: Boolean;
+  Hit: TOverviewHit;
 begin
   FMouse := Point(X, Y);
+  if FSweep then
+  begin
+    if (ssLeft in Shift) and (ssRight in Shift) then
+    begin
+      Hit := HitTest(X, Y);
+      if (Hit.Part = opSlot) and ((FSelList < 0) or (Hit.List = FSelList))
+        and not IsSelected(Hit.List, Hit.Slot) then
+        SelectSlot(Hit.List, Hit.Slot, True, False);
+    end;
+    FBox.Invalidate;
+    Exit;
+  end;
   if FRightDown and (ssRight in Shift) then
   begin
     DX := Abs(X - FRightPt.X);
@@ -973,7 +1202,12 @@ begin
   if (FPress.Part in [opHeader, opSlot]) and (ssLeft in Shift) then
   begin
     if (not FDragging) and (Max(Abs(X - FPressPt.X), Abs(Y - FPressPt.Y)) >= Sc(6)) then
+    begin
       FDragging := True;
+      { Dragging another folder (or a title): the selection goes. }
+      if not ((FPress.Part = opSlot) and IsSelected(FPress.List, FPress.Slot)) then
+        ClearSelection;
+    end;
     if FDragging then
     begin
       DropTarget(X, Y);
@@ -998,6 +1232,20 @@ procedure TListOverview.BoxMouseUp(Sender: TObject; Button: TMouseButton;
 var
   Hit: TOverviewHit;
 begin
+  { Selecting with both buttons: over when both are up. }
+  if FSweep then
+  begin
+    if not ((ssLeft in Shift) or (ssRight in Shift)) then
+      FSweep := False;
+    if (Button = mbLeft) and not (ssRight in Shift) then
+      FSweep := False;
+    if (Button = mbRight) and not (ssLeft in Shift) then
+      FSweep := False;
+    FPress.Part := opNone;
+    FSelectClickMs := GetTickCount64;
+    FBox.Invalidate;
+    Exit;
+  end;
   if Button = mbRight then
   begin
     if not FRightDown then
@@ -1066,6 +1314,18 @@ begin
     Exit;
   end;
   Hit := HitTest(X, Y);
+  { Shift + click on a folder (Dec 24 2026): selected / not selected. }
+  if (ssShift in Shift) and (FPress.Part = opSlot) and (Hit.Part = opSlot)
+    and (Hit.List = FPress.List) and (Hit.Slot = FPress.Slot) then
+  begin
+    SelectSlot(Hit.List, Hit.Slot, True, True);
+    FSelectClickMs := GetTickCount64;
+    FPress.Part := opNone;
+    Exit;
+  end;
+  { A plain click: the selection goes. }
+  if not (ssShift in Shift) then
+    ClearSelection;
   { A click on a title: that list in the panel. }
   if (FPress.Part = opHeader) and (Hit.Part = opHeader) and (Hit.List = FPress.List) then
     FMView.ShowSortList(Hit.List);
@@ -1137,6 +1397,11 @@ begin
       FBox.Cursor := crDefault;
       FBox.Invalidate;
     end
+    else if FSelFolders.Count > 0 then
+    begin
+      ClearSelection;
+      ShowNote('nothing selected');
+    end
     else
       Close;
   end
@@ -1192,6 +1457,8 @@ begin
     Item.Enabled := False;
     Add('Show this list', @MenuShowClick);
     Add('Rename ...', @MenuRenameClick);
+    { Dec 24 2026 (user): a new list as the next column. }
+    Add('Add new sort list  (right of this one)', @MenuNewRightClick);
     Add('-', nil);
     if FMView.Navigator.HasCurrentImage then
     begin
@@ -1247,6 +1514,24 @@ begin
     FMView.SortFoldersChanged;
     RenameSortList(FMView, Folders.ListIndex);
     ScrollColumns(MaxInt div 4);     { the new one, at the end }
+  end
+  else
+    ShowNote(Format('no new list: there are %d lists already', [MaxSortLists]));
+end;
+
+{ Dec 24 2026 (user): a new, empty list right of the column clicked,
+  shown, named at once (as "New list"). }
+procedure TListOverview.MenuNewRightClick(Sender: TObject);
+begin
+  if Folders.Rapid then
+  begin
+    ShowNote('Rapid sorting is on: no new list');
+    Exit;
+  end;
+  if Folders.NewListAfter(FMenuList) then
+  begin
+    FMView.SortFoldersChanged;
+    RenameSortList(FMView, Folders.ListIndex);
   end
   else
     ShowNote(Format('no new list: there are %d lists already', [MaxSortLists]));

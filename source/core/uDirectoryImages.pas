@@ -242,7 +242,9 @@ begin
     try
       repeat
         if ((SearchRec.Attr and faDirectory) = 0)
-          and IsSupportedImageFile(SearchRec.Name) then
+          and IsSupportedImageFile(SearchRec.Name)
+          { A multipage TIFF (Lab, Dec 23 2026) is a container, below. }
+          and not IsContainerName(Prefix + SearchRec.Name) then
         begin
           { Grow in steps, not by one, so large folders stay fast. }
           if FCount = Length(FEntries) then
@@ -255,7 +257,7 @@ begin
         end
         else if ((SearchRec.Attr and faDirectory) = 0) and IsVideoFile(SearchRec.Name) then
           Inc(FVideoCount)
-        else if ((SearchRec.Attr and faDirectory) = 0) and IsContainerName(SearchRec.Name) then
+        else if ((SearchRec.Attr and faDirectory) = 0) and IsContainerName(Prefix + SearchRec.Name) then
         begin
           { A container (never in MView: no reader; user, Day 25): one
             item at its place, and in the container list (the side

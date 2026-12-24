@@ -72,6 +72,12 @@ unit uContainers;
     (ContainerEntryNote: 't 11 × 2.6 s (projection)'). TContainerEntry.
     Frames > 1 marks a stack in a listing.
   A reader that raises counts as "can't read it".
+  - Content checks (Dec 23 2026): an extension that ordinary images use
+    too (.tif: Thorlabs multipage TIFFs) gets a probe
+    (RegisterContainerProbe); such a file is a container only when the
+    probe says so (the file has several pages). The answer is kept per
+    path (ProbeCache, under a lock); a name without a folder is never
+    probed (and isn't a container).
 
   Does NOT
   --------
@@ -99,6 +105,7 @@ unit uContainers;
 interface
 
 uses
+  Classes,
   SysUtils,
   uTypes;
 
@@ -126,17 +133,25 @@ type
     out AEntries: TContainerEntryArray): Boolean;
   { A short note on an entry for the info line; '' = none. }
   TContainerNoteFunc = function(const AFile, AId: string): string;
+  { Is this file (full path) really a container? For extensions ordinary
+    images use too (Dec 23 2026). }
+  TContainerProbeFunc = function(const AFile: string): Boolean;
 
 procedure RegisterContainerReader(const AName, AExtension: string;
   AList: TContainerListFunc; ADecode: TContainerDecodeFunc);
 { After RegisterContainerReader for the same extension (Day 26). }
 procedure RegisterContainerStacks(const AExtension: string; AFrames: TContainerFramesFunc;
   ANote: TContainerNoteFunc);
+{ After RegisterContainerReader for the same extension (Dec 23 2026): a
+  file with that extension is a container only if AProbe says so. }
+procedure RegisterContainerProbe(const AExtension: string; AProbe: TContainerProbeFunc);
 function ContainerReaderCount: Integer;
 { The extension (".zip") reader AIndex takes (0 .. ContainerReaderCount - 1). }
 function ContainerReaderExtension(AIndex: Integer): string;
 
-{ A file whose extension a registered reader takes (not a virtual name). }
+{ A file whose extension a registered reader takes (not a virtual name);
+  for an extension with a probe (.tif) only a full path the probe
+  accepts (read once per path, then remembered). }
 function IsContainerName(const AFileName: string): Boolean;
 { An image inside a container ('...|...'). }
 function IsVirtualName(const AName: string): Boolean;
@@ -195,10 +210,15 @@ type
     Decode: TContainerDecodeFunc;
     Frames: TContainerFramesFunc;    { nil = no stacks }
     Note: TContainerNoteFunc;        { nil = no notes }
+    Probe: TContainerProbeFunc;      { nil = every file of the extension }
   end;
 
 var
   Readers: array of TReaderRecord;
+  { Probe answers per full path (lower case): Objects 1 = container,
+    2 = not. Any thread. }
+  ProbeLock: TRTLCriticalSection;
+  ProbeCache: TStringList = nil;
 
 procedure RegisterContainerReader(const AName, AExtension: string;
   AList: TContainerListFunc; ADecode: TContainerDecodeFunc);
@@ -214,6 +234,7 @@ begin
   Readers[N].List := AList;
   Readers[N].Decode := ADecode;
   Readers[N].Frames := nil;
+  Readers[N].Probe := nil;
   Readers[N].Note := nil;
 end;
 
@@ -228,6 +249,59 @@ begin
       Readers[I].Frames := AFrames;
       Readers[I].Note := ANote;
     end;
+end;
+
+procedure RegisterContainerProbe(const AExtension: string; AProbe: TContainerProbeFunc);
+var
+  I: Integer;
+begin
+  for I := 0 to High(Readers) do
+    if Readers[I].Extension = LowerCase(AExtension) then
+      Readers[I].Probe := AProbe;
+end;
+
+{ The probe's answer for AFile, asked once per path. }
+function ProbedContainer(AReader: Integer; const AFile: string): Boolean;
+const
+  MaxRemembered = 50000;
+var
+  Key: string;
+  Index: Integer;
+begin
+  Result := False;
+  if ExtractFilePath(AFile) = '' then
+    Exit;                         { a bare name: can't be opened }
+  Key := LowerCase(AFile);
+  EnterCriticalSection(ProbeLock);
+  try
+    if ProbeCache = nil then
+    begin
+      ProbeCache := TStringList.Create;
+      ProbeCache.Sorted := True;
+      ProbeCache.Duplicates := dupIgnore;
+    end;
+    Index := ProbeCache.IndexOf(Key);
+    if Index >= 0 then
+      Exit(PtrInt(ProbeCache.Objects[Index]) = 1);
+  finally
+    LeaveCriticalSection(ProbeLock);
+  end;
+  try
+    Result := Readers[AReader].Probe(AFile);
+  except
+    Result := False;
+  end;
+  EnterCriticalSection(ProbeLock);
+  try
+    if ProbeCache.Count >= MaxRemembered then
+      ProbeCache.Clear;
+    if Result then
+      ProbeCache.AddObject(Key, TObject(PtrInt(1)))
+    else
+      ProbeCache.AddObject(Key, TObject(PtrInt(2)));
+  finally
+    LeaveCriticalSection(ProbeLock);
+  end;
 end;
 
 function ContainerReaderCount: Integer;
@@ -262,9 +336,19 @@ begin
 end;
 
 function IsContainerName(const AFileName: string): Boolean;
+var
+  Index: Integer;
 begin
-  Result := (Length(Readers) > 0) and (not IsVirtualName(AFileName))
-    and (ReaderIndexFor(AFileName) >= 0);
+  Result := False;
+  if (Length(Readers) = 0) or IsVirtualName(AFileName) then
+    Exit;
+  Index := ReaderIndexFor(AFileName);
+  if Index < 0 then
+    Exit;
+  if Assigned(Readers[Index].Probe) then
+    Result := ProbedContainer(Index, AFileName)
+  else
+    Result := True;
 end;
 
 function MakeVirtualName(const AFile, AId: string): string;
@@ -552,5 +636,12 @@ begin
   if Result then
     ShrinkRGBA(AWidth, AHeight, ARGBA, ContainerCoverSide);
 end;
+
+initialization
+  InitCriticalSection(ProbeLock);
+
+finalization
+  FreeAndNil(ProbeCache);
+  DoneCriticalSection(ProbeLock);
 
 end.

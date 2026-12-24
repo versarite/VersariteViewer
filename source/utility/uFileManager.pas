@@ -133,6 +133,16 @@ type
     function TakeFreshStart: Boolean; virtual;
     { Thumbnail view on: 1 = its inactive panel, 2 = its active panel. }
     function SetThumbnails(APanel: Integer): Boolean; virtual;
+    { Dec 23 2026: is its window the one in front? 1 = yes, 0 = no,
+      -1 = can't tell here (Linux). }
+    function FrontState: Integer; virtual;
+    { Its window's place as last learned (IsShown / WindowRect asked it),
+      without asking again; False = not known. }
+    function LastWindowRect(out ARect: TRect): Boolean; virtual;
+    { Dec 24 2026 (user): its window directly under AWindow (VV's), over
+      the windows between them - without taking the focus. False: not
+      possible here (Linux), or no window found. }
+    function PlaceUnder(AWindow: THandle): Boolean; virtual;
   end;
 
   TFileManagerClass = class of TFileManager;
@@ -229,6 +239,21 @@ begin
 end;
 
 function TFileManager.SetThumbnails(APanel: Integer): Boolean;
+begin
+  Result := False;
+end;
+
+function TFileManager.FrontState: Integer;
+begin
+  Result := -1;
+end;
+
+function TFileManager.LastWindowRect(out ARect: TRect): Boolean;
+begin
+  Result := WindowRect(ARect);
+end;
+
+function TFileManager.PlaceUnder(AWindow: THandle): Boolean;
 begin
   Result := False;
 end;

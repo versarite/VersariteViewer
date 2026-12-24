@@ -183,6 +183,7 @@ type
     FShowDiagnostics : Boolean;
     FTimingLog       : Boolean;
     FSaveImageDir    : string;
+    FArchiveDir      : string;     { [Directories] ArchiveDir (Dec 23 2026) }
 
     { Internal }
 
@@ -239,6 +240,7 @@ type
 
     procedure LoadDefaults;
     procedure ReadInfoLine(AIni: TCustomIniFile);
+    procedure WriteDirectories(AIni: TCustomIniFile);
     procedure WriteSort(AIni: TCustomIniFile);
     procedure Validate;
 
@@ -408,6 +410,9 @@ type
     { Where "Save image" (context menu) writes its PNG files. '' = not
       chosen yet: SaveDirectory then picks the Documents folder. }
     property SaveImageDirectory: string read FSaveImageDir;
+    { Archive mode (Dec 23 2026): where its numbered folders are made;
+      default the Pictures folder. }
+    property ArchiveDir: string read FArchiveDir;
 
     { The folder for saved images, with a trailing delimiter. The first
       time nothing is set, the user's Documents folder, which is then
@@ -646,7 +651,15 @@ const
   KEY_DECODE_DELAY      = 'DecodeDelayMs';
   KEY_SHOW_FPS          = 'ShowFPS';
   KEY_TIMING_LOG        = 'TimingLog';
-  KEY_SAVE_IMAGE_DIR    = 'SaveImageDirectory';
+  KEY_SAVE_IMAGE_DIR    = 'SaveImageDirectory';   { before Dec 23 2026, in [Debug] }
+  { Dec 23 2026 (user): the folders and programs in one section at the
+    top of the ini: [Directories] DoubleCommander, TotalCommander,
+    DeletedFolder, IconFolder, DefaultImageFolder, DebugImageDirectory
+    (was [Debug] SaveImageDirectory), ArchiveDir (Archive mode). An older
+    ini's keys are read where they were and moved at the next write. }
+  DirectoriesSection    = 'Directories';
+  KEY_DEBUG_IMAGE_DIR   = 'DebugImageDirectory';
+  KEY_ARCHIVE_DIR       = 'ArchiveDir';
 
 const
   KEY_SORT_EDGE_DELAY   = 'EdgeDelayMs';
@@ -728,35 +741,48 @@ begin
     Result := AIni.ReadString(FMSection(AIni, AOld), AOld, ADefault);
 end;
 
+{ Dec 23 2026: a folder / program key from [Directories]; an older ini's
+  from where it was ([Sort], [FileManager], [Debug]). }
+function ReadDirKey(AIni: TCustomIniFile; const AKey, AOldSection, AOldKey, ADefault: string): string;
+begin
+  if AIni.ValueExists(DirectoriesSection, AKey) then
+    Result := AIni.ReadString(DirectoriesSection, AKey, ADefault)
+  else
+    Result := AIni.ReadString(AOldSection, AOldKey, ADefault);
+end;
+
 { 1.4 (user, Day 39): the ini in a fixed order, the same at every write.
-  Sections: [Startup], [FileManager], [Window], [View], [Navigation],
-  [Sort], [DirList1] ... [DirListN], [Filters], [Magnifier], [InfoLine],
+  Sections (Dec 23 2026, user): [Directories], [Startup], [FileManager],
+  [Window], [View], [Navigation], [Filters], [Magnifier], [InfoLine],
   [Mouse], [Renderer], [Performance], then any other (an edition's own,
-  one VV doesn't know) as they were, [Debug] last. Keys: [FileManager]
+  one VV doesn't know) as they were, [Debug], and last [Sort] with
+  [DirList1] ... [DirListN] (before: [Sort] after [Navigation]). Keys: [FileManager]
   and [Sort] in the order below (any other key after them, as it was);
   the other sections as written (their order is Save's, or the user's:
   [InfoLine]). Blank lines between sections; comments in the file are
   not kept (VV writes none). }
 procedure TidyIni(AIni: TMemIniFile);
 const
-  FirstSections: array[0..4] of string = (
-    'Startup', FileManagerSection, 'Window', 'View', 'Navigation');
+  FirstSections: array[0..5] of string = (
+    DirectoriesSection, 'Startup', FileManagerSection, 'Window', 'View', 'Navigation');
   MiddleSections: array[0..5] of string = (
     'Filters', 'Magnifier', 'InfoLine', 'Mouse', 'Renderer', 'Performance');
   LastSections: array[0..0] of string = ('Debug');
+  { [Directories] (Dec 23 2026): programs, then the folders. }
+  DirectoryKeys: array[0..6] of string = (
+    KEY_DOUBLE_COMMANDER, KEY_TOTAL_COMMANDER, KEY_DELETED_FOLDER, KEY_ICON_FOLDER,
+    KEY_IMAGE_FOLDER, KEY_DEBUG_IMAGE_DIR, KEY_ARCHIVE_DIR);
   { The manager first, then each one's program and its settings, then
     what both use. }
-  FileManagerKeys: array[0..10] of string = (
+  FileManagerKeys: array[0..8] of string = (
     KEY_DIR_MANAGER,
-    KEY_DOUBLE_COMMANDER, KEY_SHOW_IN_FM, KEY_DC_THUMBNAILS, KEY_CURSOR_SYNC,
-    KEY_TOTAL_COMMANDER,
+    KEY_SHOW_IN_FM, KEY_DC_THUMBNAILS, KEY_CURSOR_SYNC,
     KEY_FOLLOW_TC, KEY_DIR_PREVIEW_FILES, KEY_DIR_PREVIEW_DELAY,
     KEY_DIR_PREVIEW_STEP, KEY_TC_SLIDE_SHOW);
   { The list shown, the panel, its folders; Rapid sorting; recent ones. }
-  SortKeys: array[0..10] of string = (
+  SortKeys: array[0..7] of string = (
     'List', KEY_SORT_EDGE_DELAY, KEY_SORT_EDGE_WIDTH, KEY_SORT_PANEL_LINES,
-    KEY_SORT_PINNED, KEY_MANAGER_TRANSPARENCY, KEY_SHOW_DIR_HINT, KEY_DELETED_FOLDER,
-    KEY_ICON_FOLDER, KEY_IMAGE_FOLDER, '');
+    KEY_SORT_PINNED, KEY_MANAGER_TRANSPARENCY, KEY_SHOW_DIR_HINT, '');
 var
   Sections, Order, Keys, Done, Lines: TStringList;
   I, J, N: Integer;
@@ -808,19 +834,26 @@ begin
     AIni.ReadSections(Sections);
     for S in FirstSections do
       TakeSection(S);
+    { Dec 23 2026 (user): [Filters] and what follows above [Sort], so the
+      long folder lists come last. }
+    for S in MiddleSections do
+      TakeSection(S);
+    for I := 0 to Sections.Count - 1 do
+      if (IndexOfText(Order, Sections[I]) < 0) and not SameText(Sections[I], LastSections[0])
+        and not SameText(Sections[I], SortSection) and (DirListNumber(Sections[I]) < 0) then
+        Order.Add(Sections[I]);
+    for S in LastSections do
+      TakeSection(S);
     TakeSection(SortSection);
     { [DirList1] ... in their numbers' order. }
     for N := 1 to 999 do
       for I := 0 to Sections.Count - 1 do
         if DirListNumber(Sections[I]) = N then
           TakeSection(Sections[I]);
-    for S in MiddleSections do
-      TakeSection(S);
+    { Anything left (a DirList beyond 999). }
     for I := 0 to Sections.Count - 1 do
-      if (IndexOfText(Order, Sections[I]) < 0) and not SameText(Sections[I], LastSections[0]) then
+      if IndexOfText(Order, Sections[I]) < 0 then
         Order.Add(Sections[I]);
-    for S in LastSections do
-      TakeSection(S);
 
     for I := 0 to Order.Count - 1 do
     begin
@@ -828,7 +861,10 @@ begin
         Lines.Add('');
       Lines.Add('[' + Order[I] + ']');
       Done.Clear;
-      if SameText(Order[I], FileManagerSection) then
+      if SameText(Order[I], DirectoriesSection) then
+        for S in DirectoryKeys do
+          AddKey(Order[I], S)
+      else if SameText(Order[I], FileManagerSection) then
         for S in FileManagerKeys do
           AddKey(Order[I], S)
       else if SameText(Order[I], SortSection) then
@@ -1021,6 +1057,7 @@ begin
   FTimingLog       := False;
   { Not chosen: the Documents folder at the first save (SaveDirectory). }
   FSaveImageDir    := '';
+  FArchiveDir      := '';
 
   FSortEdgeDelayMs := 500;     { user, Day 21: 0.5 s }
   FSortEdgeWidth   := 12;
@@ -1211,7 +1248,11 @@ begin
     FDecodeDelayMs   := Ini.ReadInteger(SEC_DEBUG, KEY_DECODE_DELAY, FDecodeDelayMs);
     FShowDiagnostics := Ini.ReadBool(SEC_DEBUG, KEY_SHOW_FPS, FShowDiagnostics);
     FTimingLog       := Ini.ReadBool(SEC_DEBUG, KEY_TIMING_LOG, FTimingLog);
-    FSaveImageDir    := Ini.ReadString(SEC_DEBUG, KEY_SAVE_IMAGE_DIR, FSaveImageDir);
+    FSaveImageDir    := ReadDirKey(Ini, KEY_DEBUG_IMAGE_DIR, SEC_DEBUG, KEY_SAVE_IMAGE_DIR, FSaveImageDir);
+    FArchiveDir      := ExcludeTrailingPathDelimiter(Trim(Ini.ReadString(DirectoriesSection,
+      KEY_ARCHIVE_DIR, FArchiveDir)));
+    if FArchiveDir = '' then
+      FArchiveDir := ExcludeTrailingPathDelimiter(UserPicturesDirectory);
 
     FSortEdgeDelayMs := Ini.ReadInteger(SortSection, KEY_SORT_EDGE_DELAY, FSortEdgeDelayMs);
     FSortEdgeWidth   := Ini.ReadInteger(SortSection, KEY_SORT_EDGE_WIDTH, FSortEdgeWidth);
@@ -1219,15 +1260,17 @@ begin
     FSortPinned      := Ini.ReadBool(SortSection, KEY_SORT_PINNED, FSortPinned);
     FManagerTransparency := EnsureRange(Ini.ReadInteger(SortSection,
       KEY_MANAGER_TRANSPARENCY, FManagerTransparency), 0, 80);
-    FDeletedFolder   := Trim(Ini.ReadString(SortSection, KEY_DELETED_FOLDER, FDeletedFolder));
-    FIconFolder      := Trim(Ini.ReadString(SortSection, KEY_ICON_FOLDER, FIconFolder));
-    FImageFolder     := ExcludeTrailingPathDelimiter(Trim(Ini.ReadString(SortSection,
-      KEY_IMAGE_FOLDER, FImageFolder)));
+    FDeletedFolder   := Trim(ReadDirKey(Ini, KEY_DELETED_FOLDER, SortSection, KEY_DELETED_FOLDER, FDeletedFolder));
+    FIconFolder      := Trim(ReadDirKey(Ini, KEY_ICON_FOLDER, SortSection, KEY_ICON_FOLDER, FIconFolder));
+    FImageFolder     := ExcludeTrailingPathDelimiter(Trim(ReadDirKey(Ini, KEY_IMAGE_FOLDER,
+      SortSection, KEY_IMAGE_FOLDER, FImageFolder)));
     if FImageFolder = '' then
       FImageFolder := ExcludeTrailingPathDelimiter(UserPicturesDirectory);
     FShowDirHint     := Ini.ReadBool(SortSection, KEY_SHOW_DIR_HINT, FShowDirHint);
-    FTotalCommander  := Trim(Ini.ReadString(FMSection(Ini, KEY_TOTAL_COMMANDER), KEY_TOTAL_COMMANDER, FTotalCommander));
-    FDoubleCommander := Trim(Ini.ReadString(FMSection(Ini, KEY_DOUBLE_COMMANDER), KEY_DOUBLE_COMMANDER, FDoubleCommander));
+    FTotalCommander  := Trim(ReadDirKey(Ini, KEY_TOTAL_COMMANDER, FMSection(Ini, KEY_TOTAL_COMMANDER),
+      KEY_TOTAL_COMMANDER, FTotalCommander));
+    FDoubleCommander := Trim(ReadDirKey(Ini, KEY_DOUBLE_COMMANDER, FMSection(Ini, KEY_DOUBLE_COMMANDER),
+      KEY_DOUBLE_COMMANDER, FDoubleCommander));
     FDirManager      := EnsureRange(Ini.ReadInteger(FMSection(Ini, KEY_DIR_MANAGER), KEY_DIR_MANAGER, FDirManager), dmNone, dmTotalCommander);
     { Has an effect only until the file manager object is made (the
       start); a change in the ini waits for the next start. }
@@ -1379,7 +1422,6 @@ begin
     Ini.WriteInteger(SEC_DEBUG, KEY_DECODE_DELAY, FDecodeDelayMs);
     Ini.WriteBool(SEC_DEBUG, KEY_SHOW_FPS, FShowDiagnostics);
     Ini.WriteBool(SEC_DEBUG, KEY_TIMING_LOG, FTimingLog);
-    Ini.WriteString(SEC_DEBUG, KEY_SAVE_IMAGE_DIR, FSaveImageDir);
 
     WriteSort(Ini);
     Ini.WriteBool(SEC_FILTERS, KEY_FILTER_PINNED, FFilterPinned);
@@ -1464,6 +1506,31 @@ begin
     end;
 end;
 
+{ [Directories] (Dec 23 2026, user): the folders and programs; their old
+  places' keys go. }
+procedure TConfig.WriteDirectories(AIni: TCustomIniFile);
+begin
+  AIni.WriteString(DirectoriesSection, KEY_DOUBLE_COMMANDER, FDoubleCommander);
+  AIni.WriteString(DirectoriesSection, KEY_TOTAL_COMMANDER, FTotalCommander);
+  AIni.WriteString(DirectoriesSection, KEY_DELETED_FOLDER, FDeletedFolder);
+  AIni.WriteString(DirectoriesSection, KEY_ICON_FOLDER, FIconFolder);
+  AIni.WriteString(DirectoriesSection, KEY_IMAGE_FOLDER, FImageFolder);
+  AIni.WriteString(DirectoriesSection, KEY_DEBUG_IMAGE_DIR, FSaveImageDir);
+  AIni.WriteString(DirectoriesSection, KEY_ARCHIVE_DIR, FArchiveDir);
+  if AIni.ValueExists(SortSection, KEY_DELETED_FOLDER) then
+    AIni.DeleteKey(SortSection, KEY_DELETED_FOLDER);
+  if AIni.ValueExists(SortSection, KEY_ICON_FOLDER) then
+    AIni.DeleteKey(SortSection, KEY_ICON_FOLDER);
+  if AIni.ValueExists(SortSection, KEY_IMAGE_FOLDER) then
+    AIni.DeleteKey(SortSection, KEY_IMAGE_FOLDER);
+  if AIni.ValueExists(FileManagerSection, KEY_DOUBLE_COMMANDER) then
+    AIni.DeleteKey(FileManagerSection, KEY_DOUBLE_COMMANDER);
+  if AIni.ValueExists(FileManagerSection, KEY_TOTAL_COMMANDER) then
+    AIni.DeleteKey(FileManagerSection, KEY_TOTAL_COMMANDER);
+  if AIni.ValueExists(SEC_DEBUG, KEY_SAVE_IMAGE_DIR) then
+    AIni.DeleteKey(SEC_DEBUG, KEY_SAVE_IMAGE_DIR);
+end;
+
 procedure TConfig.WriteSort(AIni: TCustomIniFile);
 const
   MovedToFileManager: array[0..8] of string = (
@@ -1479,17 +1546,13 @@ begin
   AIni.WriteInteger(SortSection, KEY_SORT_PANEL_LINES, FSortPanelLines);
   AIni.WriteBool(SortSection, KEY_SORT_PINNED, FSortPinned);
   AIni.WriteInteger(SortSection, KEY_MANAGER_TRANSPARENCY, FManagerTransparency);
-  AIni.WriteString(SortSection, KEY_DELETED_FOLDER, FDeletedFolder);
-  AIni.WriteString(SortSection, KEY_ICON_FOLDER, FIconFolder);
-  AIni.WriteString(SortSection, KEY_IMAGE_FOLDER, FImageFolder);
+  WriteDirectories(AIni);
   for I := 0 to High(FRapidFolders) do
     AIni.WriteString(SortSection, KEY_RAPID_FOLDER + IntToStr((I + 1) mod 10), FRapidFolders[I]);
   AIni.WriteBool(SortSection, KEY_SHOW_DIR_HINT, FShowDirHint);
   { 1.4 (Day 39): the file manager's keys in [FileManager]; an older
     ini's copies in [Sort] go. }
   AIni.WriteInteger(FileManagerSection, KEY_DIR_MANAGER, FDirManager);
-  AIni.WriteString(FileManagerSection, KEY_DOUBLE_COMMANDER, FDoubleCommander);
-  AIni.WriteString(FileManagerSection, KEY_TOTAL_COMMANDER, FTotalCommander);
   AIni.WriteInteger(FileManagerSection, KEY_FOLLOW_TC, FFollowTC);
   AIni.WriteInteger(FileManagerSection, KEY_SHOW_IN_FM, FShowInFM);
   AIni.WriteInteger(FileManagerSection, KEY_DC_THUMBNAILS, FDCThumbnails);
@@ -1769,6 +1832,17 @@ var
   IsPart: Boolean;
 begin
   Result := '';
+  { [Directories] (Dec 23 2026): the keys' help from their old sections. }
+  if SameText(ASection, DirectoriesSection) then
+  begin
+    if SameText(AKey, KEY_ARCHIVE_DIR) then
+      Exit('Archive mode (right-click menu, with Double Commander): the numbered folders '
+        + '(00001, 00002 ...) for the archived image series are made in this folder, by Double '
+        + 'Commander. Empty = your Pictures folder.');
+    if SameText(AKey, KEY_DEBUG_IMAGE_DIR) then
+      Exit(KeyHelpText(SEC_DEBUG, KEY_SAVE_IMAGE_DIR));
+    Exit(KeyHelpText(SortSection, AKey));
+  end;
   if SameText(ASection, SEC_DEBUG) and SameText(AKey, KEY_SAVE_IMAGE_DIR) then
     Exit('Folder for "Save image" (context menu). Empty: your Documents folder, written here at the first save. '
       + 'If the folder can''t be used (wrong path, missing drive), the image goes to your Documents folder.');
@@ -1927,7 +2001,7 @@ begin
       Exit('The file manager VersariteViewer works with (side by side, follow, sort buttons): '
         + '0 = none (default: no file manager features, no notices); 1 = Double Commander '
         + '(its remote control must be on); 2 = Total Commander (Windows only). Each needs its '
-        + 'program''s path below (DoubleCommander= / TotalCommander=); no installation is '
+        + 'program''s path in [Directories] (DoubleCommander= / TotalCommander=); no installation is '
         + 'looked for. Takes effect at the next start.');
     if SameText(AKey, KEY_DIR_PREVIEW_FILES) then
       Exit('Dir preview (right-click menu): with the file manager''s cursor on a '
@@ -2026,7 +2100,7 @@ begin
     { In memory, then one safe write (uSafeFile). }
     Ini := OpenIniFile(FIniFileName);
     try
-      Ini.WriteString(SEC_DEBUG, KEY_SAVE_IMAGE_DIR, FSaveImageDir);
+      WriteDirectories(Ini);
       CommitIni(Ini, FIniFileName, False);
     finally
       Ini.Free;

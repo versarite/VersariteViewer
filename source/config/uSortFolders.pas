@@ -184,6 +184,9 @@ type
       empty list after the occupied ones, shown. False: Rapid Selection,
       or there are MaxSortLists lists already. }
     function NewList: Boolean;
+    { Dec 24 2026 (user, the folder lists window): a new, empty list just
+      right of AList (after it in the order), shown. False as NewList. }
+    function NewListAfter(AList: Integer): Boolean;
 
     { Named lists, lists that follow a folder, the overview (Dec 15 2026).
       AList: 0-based, < ListCount. }
@@ -993,6 +996,22 @@ begin
   FCurrent := AList;
   FSlots := Copy(FLists[FCurrent], 0, Length(FLists[FCurrent]));
   Result := True;
+end;
+
+function TSortFolders.NewListAfter(AList: Integer): Boolean;
+var
+  I, Pos: Integer;
+begin
+  { Where AList will be once NewList has dropped the empty lists: the
+    kept ones before it (and it, if kept). }
+  StoreCurrent;
+  Pos := 0;
+  for I := 0 to Min(AList, High(FLists)) do
+    if ListKept(I) then
+      Inc(Pos);
+  Result := NewList;
+  if Result and (FCurrent <> Pos) then
+    MoveList(FCurrent, Pos);
 end;
 
 procedure TSortFolders.MoveList(AFrom, ATo: Integer);

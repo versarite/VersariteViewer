@@ -99,7 +99,7 @@ Double Commander, Linux, and polishing from daily use (days 36 to 40):
   Windows' image codecs (WebP, HEIC ... through WIC) stay Windows-only.
 - **A file manager only when you choose one:** `[FileManager] DirManager` = 0 (the default: none;
   its menu entries and the badge are hidden), 1 = Double Commander, 2 = Total Commander;
-  `DoubleCommander=` / `TotalCommander=` name the program (**coming from 1.3 with Total Commander:
+  `[Directories] DoubleCommander=` / `TotalCommander=` name the program (**coming from 1.3 with Total Commander:
   set `DirManager=2`**). The file manager's keys have a section of
   their own, `[FileManager]` (an older ini's keys in `[Sort]` are moved there; `FollowTotalCommander`
   is now `FollowDirManager`, `TCSlideShowMode` is `DirPreviewSlideShow`).
@@ -116,6 +116,27 @@ Double Commander, Linux, and polishing from daily use (days 36 to 40):
 - The ini is written in a fixed order, the same at every write.
 - The sort panel ends above the file manager badge; a click on a sort button no longer switches
   following on.
+- **Archive mode** (right-click menu, under Rapid sorting; with Double Commander), for moving whole
+  series of similar images quickly with the mouse: a bar **Archiving** appears at the top left (the
+  filter panel moves down below it) with four buttons:
+  - **Move / Copy** - what happens to the images (default Move);
+  - **On / Off** - On notes the image shown and every image you view after it, silently, as you
+    browse (a red dot; the count in the bar). Off closes the list: Double Commander makes the next
+    numbered folder (`00001`, `00002` …) in `[Directories] ArchiveDir` (default: your Pictures
+    folder), the folder gets the first image's date (Windows: its creation time), and the images are
+    moved or copied into it. After a move the next image shows; the folder and the sort panel are
+    looked at again in the background, and Double Commander's other panel shows `ArchiveDir` while
+    VersariteViewer follows it. Each move can be undone (Ctrl+Z);
+  - **Pause / Paused** - Pause keeps the images noted and skips the next ones; Paused (amber) goes on
+    noting from the image shown;
+  - **Cancel** - drops the list (Archive mode stays on).
+  Renaming, moving the folders and sending them to a sort list is done in Double Commander. Tutor
+  mode (Alt twice) explains the buttons.
+- **The ini's folders and programs** are in a section of their own at the top, `[Directories]`:
+  `DoubleCommander`, `TotalCommander`, `DeletedFolder`, `IconFolder`, `DefaultImageFolder`,
+  `DebugImageDirectory` (was `[Debug] SaveImageDirectory`) and `ArchiveDir`; `[Filters]` and the
+  sections after it now come before `[Sort]`, so the long folder lists are last. An older ini's keys
+  are read where they were and moved at the next write.
 
 The full list: [release notes 1.4](docs/release_notes_v1.4.0.md).
 
@@ -186,6 +207,7 @@ The slide show, and the next testers' reports (day 31):
   is not left by the first turn of the wheel (the info line says "kept"); the wheel again after a
   short pause goes on. `[Navigation] GuardUnsavedCopy=0` switches it off.
 - **Ctrl+Z** is Undo (the last copy / move / delete), like the menu's first entry.
+- **R** (or **Ctrl+Y**) is Redo: after Undo has taken back a treated image (filters applied to a copy, a crop, a resize, a Fiji result), R shows it again - Ctrl+Z and R flip between before and after. A key set for R in the mouse profile's [Keys] wins.
 - **Rapid Sorting folders of your own:** `[Sort] RapidFolder1` … `RapidFolder0` give a key its own
   folder: a full path (`D:\Sorted\Good`) or a name inside `DefaultImageFolder`; empty =
   `Selection<n>` as before. The panel shows each folder's name.
@@ -250,7 +272,7 @@ Asked for by the first testers, built on days 27 to 30:
     New in it: **Rename** (the name in the list only), **Make folder** / **Make subfolder**
     (`<name>_001` …, added to the list), and the icon menu starts with "Choose icon file …" (bold).
 - **Rapid Sorting** (right-click menu): ten fixed folders `Selection1` … `Selection9`,
-  `Selection0` in your Pictures folder (`[Sort] DefaultImageFolder`), in ten colours; **the keys
+  `Selection0` in your Pictures folder (`[Directories] DefaultImageFolder`), in ten colours; **the keys
   1 … 9, 0 move the image there** (with undo). Switched off, the panel shows your list again.
 - **Single keys** on the "Mouse & keys" page: letters, digits, F-keys, the number pad, punctuation
   … each can run up to three commands; the page names the keys as your keyboard layout does
@@ -387,7 +409,7 @@ Planned for it:
   `[Startup] Mode` decides: 1 (default) the viewer fullscreen in the last folder, 2 the same side
   by side with the file manager, 0 the settings screen.
 - A file manager: `[FileManager] DirManager=1` (Double Commander) or `2` (Total Commander), and
-  `DoubleCommander=` / `TotalCommander=` with its program. With `0` (the default) VersariteViewer
+  `[Directories] DoubleCommander=` / `TotalCommander=` with its program. With `0` (the default) VersariteViewer
   works on its own.
 - The mouse profile `Default.mouse` says what each button, wheel, gesture and zone does.
   `mouse\Hamana.mouse` gives VersariteViewer Hamana's mouse: copy it next to `VersariteViewer.ini` first,
@@ -426,7 +448,7 @@ Set up once:
 1. Double Commander, with it closed: `<RemoteControl>True</RemoteControl>` under `<Behaviours>` in
    `doublecmd.xml`, and the line `VersariteViewer` in `remoteallow.txt` (both in Double Commander's
    settings folder; the Linux build's `install.sh --enable-remote` does this).
-2. VersariteViewer.ini, `[FileManager]`: `DirManager=1` and `DoubleCommander=` the patched
+2. VersariteViewer.ini: `[FileManager] DirManager=1` and `[Directories] DoubleCommander=` the patched
    `doublecmd.exe` (Linux: `doublecmd`; the Linux build's `install.sh --with-dc` does this).
 3. Start both. The first time, Double Commander asks whether to allow VersariteViewer - Yes (the
    question may open behind VersariteViewer's window). The
@@ -489,7 +511,7 @@ How it works: Total Commander announces nothing, so VersariteViewer asks it a fe
 documented window messages (`WM_USER+50`, see the Total Commander wiki) and its `WM_COPYDATA`
 questions ("SP" = the active panel's path, "SN" = the name under the cursor). It costs nothing
 noticeable and needs no plugin or setting in Total Commander. `[FileManager] FollowDirManager=0/1/2`
-keeps the choice; `[FileManager] TotalCommander=` can name the program if VersariteViewer doesn't find it itself.
+keeps the choice; `[Directories] TotalCommander=` can name the program if VersariteViewer doesn't find it itself.
 Tested with Total Commander 11.03 (64-bit).
 
 ## Building

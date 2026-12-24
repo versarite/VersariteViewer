@@ -296,6 +296,7 @@ const
   VKEY_V = $56;
   VKEY_C = $43;
   VKEY_Z = $5A;
+  VKEY_Y = $59;
   VKEY_BROWSER_BACK = $A6;
   VKEY_BROWSER_FORWARD = $A7;
   VKEY_0 = $30;          { .. VKEY_0 + 9: the digit row }
@@ -525,6 +526,7 @@ begin
     maSortPanel:     Emit(cmdSortPanel);
     maDeleteImage:   Emit(cmdDeleteImage);
     maUndo:          Emit(cmdUndo);
+    maRedo:          Emit(cmdRedo);
     maSideBySide:    Emit(cmdSideBySide);
     maFilterPanel:   Emit(cmdFilterPanel);
     maLockFilters:   Emit(cmdLockFilters);
@@ -992,6 +994,9 @@ begin
       delete, whichever came last). }
     else if AKey = VKEY_Z then
       Emit(cmdUndo)
+    { Dec 23 2026: Ctrl+Y as Redo (R too, unless [Keys] sets R). }
+    else if AKey = VKEY_Y then
+      Emit(cmdRedo)
     else
       Result := False;
     Exit;

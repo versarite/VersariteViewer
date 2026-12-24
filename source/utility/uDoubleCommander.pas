@@ -95,14 +95,18 @@ type
     FNextTryMs: QWord;
     FCursorSeen: Boolean;
     FInfo: string;
+    FLastRect: TRect;                { the window's place, from the last GET WINDOW }
+    FHaveLastRect: Boolean;
     { 1.4 (Day 40) }
-    FProgram: string;                { [FileManager] DoubleCommander= }
+    FProgram: string;                { [Directories] DoubleCommander= (Dec 23 2026; was [FileManager]) }
     FConfigured: Boolean;            { set and there: else no connection at all }
     FCheckStart: Boolean;            { paired again: is it a new Double Commander? }
     FInstanceMs: Int64;              { when the Double Commander seen last started (VV's clock) }
     FFresh: Boolean;                 { a new one, started less than a minute ago }
     FSortSent: string;               { the order sent to this Double Commander }
     FNoFollowQuery: Boolean;         { an older patch: no GET FOLLOW (two questions) }
+    { GET WINDOW's answer: the place (borders taken off on Windows). }
+    function RectOfAnswer(const AFields: TStringArray; out ARect: TRect): Boolean;
     function IsConnected: Boolean;
     function SendRaw(const AData: string): Boolean;
     { Appends what arrives within AWaitMs to FInput: > 0 bytes came, 0
@@ -134,6 +138,9 @@ type
     function Info: string; override;
     procedure Restart; override;
     function CanShowFolder: Boolean; override;
+    function FrontState: Integer; override;
+    function LastWindowRect(out ARect: TRect): Boolean; override;
+    function PlaceUnder(AWindow: THandle): Boolean; override;
     function ShowFolder(const AFolder: string; APanel: TFMPanel): Boolean; override;
     function CanMakeFolder: Boolean; override;
     function MakeFolder(const AFolder: string): Boolean; override;
@@ -239,6 +246,117 @@ function VV_GetCurrentProcess: THandle;
   stdcall; external 'kernel32.dll' name 'GetCurrentProcess';
 function VV_GetSystemMetrics(Index: LongInt): LongInt;
   stdcall; external 'user32.dll' name 'GetSystemMetrics';
+{ Dec 23 2026: which program's window is in front. }
+function VV_GetForegroundWindow: THandle;
+  stdcall; external 'user32.dll' name 'GetForegroundWindow';
+function VV_GetWindowThreadProcessId(Wnd: THandle; ProcessId: PDWORD): DWORD;
+  stdcall; external 'user32.dll' name 'GetWindowThreadProcessId';
+function VV_OpenProcess(Access: DWORD; Inherit: LongBool; ProcessId: DWORD): THandle;
+  stdcall; external 'kernel32.dll' name 'OpenProcess';
+function VV_QueryFullProcessImageNameW(Process: THandle; Flags: DWORD; Name: PWideChar;
+  Size: PDWORD): LongBool;
+  stdcall; external 'kernel32.dll' name 'QueryFullProcessImageNameW';
+
+{ Dec 24 2026: Double Commander's main window, for the z-order (its
+  remote control places the window but never changes its depth). }
+type
+  TVVEnumProc = function(Wnd: THandle; Param: PtrInt): LongBool; stdcall;
+function VV_EnumWindows(Proc: TVVEnumProc; Param: PtrInt): LongBool;
+  stdcall; external 'user32.dll' name 'EnumWindows';
+function VV_IsWindowVisible(Wnd: THandle): LongBool;
+  stdcall; external 'user32.dll' name 'IsWindowVisible';
+function VV_GetWindow(Wnd: THandle; Cmd: DWORD): THandle;
+  stdcall; external 'user32.dll' name 'GetWindow';
+function VV_GetWindowTextLengthW(Wnd: THandle): LongInt;
+  stdcall; external 'user32.dll' name 'GetWindowTextLengthW';
+function VV_SetWindowPos(Wnd, InsertAfter: THandle; X, Y, CX, CY: LongInt; Flags: DWORD): LongBool;
+  stdcall; external 'user32.dll' name 'SetWindowPos';
+
+const
+  VV_GW_OWNER = 4;
+  VV_SWP_NOSIZE = $0001;
+  VV_SWP_NOMOVE = $0002;
+  VV_SWP_NOACTIVATE = $0010;
+  VV_SWP_NOOWNERZORDER = $0200;
+
+{ The program file of the process owning Wnd; '' if not known. }
+function ExeOfWindow(Wnd: THandle): string; forward;
+
+type
+  TDCWindowSearch = record
+    Program_: string;
+    Found: THandle;
+  end;
+  PDCWindowSearch = ^TDCWindowSearch;
+
+{ A visible, unowned top-level window with a caption, of Double
+  Commander's program: its main window (the LCL's application window is
+  hidden; dialogs are owned). The first one in the z-order wins. }
+function FindDCWindowProc(Wnd: THandle; Param: PtrInt): LongBool; stdcall;
+var
+  S: PDCWindowSearch;
+  Exe: string;
+begin
+  Result := True;
+  S := PDCWindowSearch(Param);
+  if not VV_IsWindowVisible(Wnd) or (VV_GetWindow(Wnd, VV_GW_OWNER) <> 0)
+    or (VV_GetWindowTextLengthW(Wnd) = 0) then
+    Exit;
+  Exe := ExeOfWindow(Wnd);
+  if (Exe <> '') and (SameText(Exe, S^.Program_)
+    or SameText(ExtractFileName(Exe), 'doublecmd.exe')) then
+  begin
+    S^.Found := Wnd;
+    Result := False;            { found: stop }
+  end;
+end;
+
+function FindDCWindow(const AProgram: string): THandle;
+var
+  S: TDCWindowSearch;
+begin
+  S.Program_ := AProgram;
+  S.Found := 0;
+  VV_EnumWindows(@FindDCWindowProc, PtrInt(@S));
+  Result := S.Found;
+end;
+
+{ The program file of the window in front; '' if not known. }
+function ForegroundExe: string;
+begin
+  Result := ExeOfWindow(VV_GetForegroundWindow);
+end;
+
+function ExeOfWindow(Wnd: THandle): string;
+const
+  PROCESS_QUERY_LIMITED_INFORMATION = $1000;
+var
+  Process: THandle;
+  Pid, Size: DWORD;
+  Buffer: array[0..1023] of WideChar;
+  Name: UnicodeString;
+begin
+  Result := '';
+  if Wnd = 0 then
+    Exit;
+  Pid := 0;
+  VV_GetWindowThreadProcessId(Wnd, @Pid);
+  if Pid = 0 then
+    Exit;
+  Process := VV_OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, Pid);
+  if (Process = 0) or (Process = VV_INVALID_HANDLE) then
+    Exit;
+  try
+    Size := Length(Buffer);
+    if VV_QueryFullProcessImageNameW(Process, 0, @Buffer[0], @Size) then
+    begin
+      SetString(Name, PWideChar(@Buffer[0]), Size);
+      Result := string(UTF8Encode(Name));
+    end;
+  finally
+    VV_CloseHandle(Process);
+  end;
+end;
 
 { The current user's SID as text (S-1-5-21-...); '' if not known. }
 function UserSidString: string;
@@ -583,7 +701,7 @@ begin
     notice; no pairing question in Double Commander). }
   if not FConfigured then
   begin
-    FInfo := 'needs its program: [FileManager] DoubleCommander= in the ini';
+    FInfo := 'needs its program: [Directories] DoubleCommander= in the ini';
     Exit;
   end;
   if GetTickCount64 < FNextTryMs then
@@ -647,6 +765,7 @@ function TDoubleCommanderLink.Ready: Boolean;
 var
   Line, Path: string;
   F: TStringArray;
+  Wait: Integer;
 begin
   Result := False;
   if FState = dsDenied then
@@ -655,7 +774,14 @@ begin
     Exit;
   if FState = dsWaitingHello then
   begin
-    if not ReadLine(0, Line) then
+    { Paired before (a token): Double Commander answers at once - a
+      moment's wait, so the question right after a reconnect doesn't fail
+      (Dec 24 2026). Not paired yet: its user may take time, never waited. }
+    if Token <> '' then
+      Wait := AnswerWaitMs
+    else
+      Wait := 0;
+    if not ReadLine(Wait, Line) then
       Exit;
     F := Line.Split([#9]);
     if (Length(F) >= 2) and (F[0] = 'OK') then
@@ -751,9 +877,24 @@ end;
 function TDoubleCommanderLink.IsShown: Boolean;
 var
   F: TStringArray;
+  R: TRect;
 begin
-  Result := IsRunning and Ready and Ask('GET'#9'WINDOW', F)
-    and ((Length(F) < 6) or (F[5] <> 'hidden'));
+  Result := IsRunning and Ready and Ask('GET'#9'WINDOW', F);
+  if Result and RectOfAnswer(F, R) then
+  begin
+    FLastRect := R;
+    FHaveLastRect := True;
+  end;
+  Result := Result and ((Length(F) < 6) or (F[5] <> 'hidden'));
+end;
+
+{ Dec 23 2026: the place from the last answer - no further question
+  (one right after another, while Double Commander is still busy with
+  the folder it was just told, could time out and drop the connection). }
+function TDoubleCommanderLink.LastWindowRect(out ARect: TRect): Boolean;
+begin
+  ARect := FLastRect;
+  Result := FHaveLastRect;
 end;
 
 { 1.4 (user, Day 40): only the configured program ([FileManager]
@@ -864,18 +1005,17 @@ begin
     [R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top]), F);
 end;
 
-function TDoubleCommanderLink.WindowRect(out ARect: TRect): Boolean;
+function TDoubleCommanderLink.RectOfAnswer(const AFields: TStringArray; out ARect: TRect): Boolean;
 var
-  F: TStringArray;
   L, T, W, H: Integer;
 {$IFDEF WINDOWS}
   B: Integer;
 {$ENDIF}
 begin
   ARect := Rect(0, 0, 0, 0);
-  Result := Ask('GET'#9'WINDOW', F) and (Length(F) >= 5)
-    and TryStrToInt(F[1], L) and TryStrToInt(F[2], T)
-    and TryStrToInt(F[3], W) and TryStrToInt(F[4], H);
+  Result := (Length(AFields) >= 5)
+    and TryStrToInt(AFields[1], L) and TryStrToInt(AFields[2], T)
+    and TryStrToInt(AFields[3], W) and TryStrToInt(AFields[4], H);
   if Result then
   begin
     ARect := Rect(L, T, L + W, T + H);
@@ -884,6 +1024,18 @@ begin
     if (W > 2 * B) and (H > B) then
       ARect := Rect(ARect.Left + B, ARect.Top, ARect.Right - B, ARect.Bottom - B);
     {$ENDIF}
+  end;
+end;
+
+function TDoubleCommanderLink.WindowRect(out ARect: TRect): Boolean;
+var
+  F: TStringArray;
+begin
+  Result := Ask('GET'#9'WINDOW', F) and RectOfAnswer(F, ARect);
+  if Result then
+  begin
+    FLastRect := ARect;
+    FHaveLastRect := True;
   end;
 end;
 
@@ -996,6 +1148,46 @@ begin
   Result := True;
 end;
 
+{ Dec 24 2026 (user: side by side with a Double Commander already
+  running, it got its place but stayed behind the windows between it and
+  VV): its main window goes directly under VV's, without the focus. }
+function TDoubleCommanderLink.PlaceUnder(AWindow: THandle): Boolean;
+{$IFDEF WINDOWS}
+var
+  Wnd: THandle;
+{$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  Wnd := FindDCWindow(FProgram);
+  Result := (Wnd <> 0) and (AWindow <> 0) and VV_SetWindowPos(Wnd, AWindow, 0, 0, 0, 0,
+    VV_SWP_NOMOVE or VV_SWP_NOSIZE or VV_SWP_NOACTIVATE or VV_SWP_NOOWNERZORDER);
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
+{ Dec 23 2026 (user: back to its own size when brought to the front
+  after side by side): Windows: the foreground window's program is
+  Double Commander (the configured one, or a doublecmd.exe). Elsewhere
+  not known (-1). }
+function TDoubleCommanderLink.FrontState: Integer;
+{$IFDEF WINDOWS}
+var
+  Exe: string;
+{$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  Exe := ForegroundExe;
+  if (Exe <> '') and (SameText(Exe, FProgram)
+    or SameText(ExtractFileName(Exe), 'doublecmd.exe')) then
+    Result := 1
+  else
+    Result := 0;
+  {$ELSE}
+  Result := -1;
+  {$ENDIF}
+end;
+
 { 1.4: cm_ChangeDir with the panel's parameter (leftpath= etc.), one of
   the commands its remote control allows. The folder goes as one field
   (TAB-separated), so spaces are fine. }
@@ -1085,7 +1277,7 @@ begin
   if not FConfigured then
   begin
     if FProgram = '' then
-      FInfo := 'needs its program: [FileManager] DoubleCommander= in the ini'
+      FInfo := 'needs its program: [Directories] DoubleCommander= in the ini'
     else
       FInfo := 'its program is not there: ' + FProgram;
   end

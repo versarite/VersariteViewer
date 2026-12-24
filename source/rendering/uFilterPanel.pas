@@ -109,6 +109,7 @@ type
 
     FViewW, FViewH: Integer;
     FTop: Integer;               { below the on-screen text line at the top (Day 27) }
+    FTopReserve: Integer;        { above it: Archive mode's bar (Dec 23 2026) }
     FWidth, FHeight: Integer;
     FHeaderH, FFooterH, FRowH: Integer;
     FHistH: Integer;             { the histogram below the header }
@@ -151,6 +152,8 @@ type
 
     { The view's size and the screen's scale (PixelsPerInch / 96). }
     procedure SetViewSize(AWidth, AHeight: Integer; AScale: Double);
+    { Room left free above the panel (Archive mode's bar; 0 = none). }
+    procedure SetTopReserve(APixels: Integer);
     { The values shown (TMView's). }
     procedure SetFilters(const AFilters: TFilterSettings);
     { The histogram of the image (unfiltered) or of the selection (AROI);
@@ -350,18 +353,30 @@ begin
   { One line down: the mode text at the top (EDIT ON, ZOOM ...) stays
     readable (user, Day 27). }
   FTop := Min(ScaleI(28, FScale), FViewH div 4);
+  { Archive mode's bar above it (Dec 23 2026, user): the panel moves
+    down, its rows keep their size while they fit. }
+  FTop := Min(FTop + FTopReserve, Max(0, FViewH div 2));
   FWidth := Min(ScaleI(230, FScale), Max(ScaleI(120, FScale), FViewW div 2));
   FHeaderH := ScaleI(26, FScale);
   FHistH := ScaleI(46, FScale);
   FFooterH := ScaleI(36, FScale);
   { The filters, the Auto / Reset all row and the edition's rows (M3b). }
   FExtraRows := PanelSectionRowCount;
-  Avail := Max(0, FViewH - FHeaderH - FHistH - FFooterH);
+  Avail := Max(0, FViewH - FTopReserve - FHeaderH - FHistH - FFooterH);
   FRowH := EnsureRange(Avail div (FilterRowCount + 1 + FExtraRows), ScaleI(22, FScale), ScaleI(34, FScale));
   { The rows keep their size; the panel only moves down (user, Day 27).
     A window too low for it: it ends at the bottom. }
   FHeight := Min(FViewH - FTop, FHeaderH + FHistH + (FilterRowCount + 1 + FExtraRows) * FRowH + FFooterH);
   FDirty := True;
+end;
+
+procedure TFilterPanel.SetTopReserve(APixels: Integer);
+begin
+  APixels := Max(0, APixels);
+  if APixels = FTopReserve then
+    Exit;
+  FTopReserve := APixels;
+  SetViewSize(FViewW, FViewH, FScale);
 end;
 
 procedure TFilterPanel.SetFilters(const AFilters: TFilterSettings);

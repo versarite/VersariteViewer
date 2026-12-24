@@ -117,6 +117,7 @@ type
     cmdSortPanel,        { open the sort panel (else the edge opens it) }
     cmdDeleteImage,      { move the image into the deleted-files folder }
     cmdUndo,             { take back the last copy / move / delete }
+    cmdRedo,             { the image Undo took back, again (Dec 23 2026) }
     cmdSideBySide,       { MView left, Total Commander right (the form does it);
                            Value 1 (1.4): side by side, both back to the halves }
 

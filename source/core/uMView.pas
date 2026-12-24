@@ -282,6 +282,8 @@ uses
   uStlPanel,
   uGifJoin,
   uTutorView,    { tutor mode (Dec 4 2026) }
+  uArchiveBar,   { Archive mode (Dec 23 2026) }
+  uArchiveFolder,
   uExtensions;   { TBurnInMap (1.1: the figure source) }
 
 type
@@ -308,6 +310,12 @@ type
     Prev: IDecodedImage;     { what was there; nil = the current file }
     PrevTitle, PrevPrefix, PrevSavedAs: string;
     Caption: string;
+    { For Redo (Dec 23 2026): the shown image's title, file name start
+      and saved name; the file current then (Prev nil: Redo only from
+      it); the filters kept across (a crop, a resize). }
+    ShownTitle, ShownPrefix, ShownSavedAs: string;
+    BaseFile: string;
+    KeepFilters: Boolean;
   end;
 
   { A move under way: the file left the lists at once; if the move
@@ -496,6 +504,27 @@ type
     FMover: TFileMover;
     FUndo: array of TUndoEntry;
     FImageUndo: array of TImageUndoEntry;
+    { What Undo took back, newest last (Dec 23 2026: Redo, to compare an
+      image before and after a treatment). A new treatment clears it. }
+    FImageRedo: array of TImageUndoEntry;
+    { Archive mode (Dec 23 2026, user): a series of images noted while
+      browsing, then moved / copied into a new numbered folder in
+      ArchiveDir (Double Commander makes it). }
+    FArchiveOn: Boolean;          { the mode (its bar shown) }
+    FArchiveCopy: Boolean;        { Copy instead of Move }
+    FArchiveSelecting: Boolean;   { On: each image shown is noted }
+    FArchivePaused: Boolean;
+    { Dec 24 2026 (user): the trail of the images shown since On, in the
+      order seen; Objects <> nil = noted (not during Pause). Going back
+      to an image of it drops the ones after it: the series always ends
+      at the image on screen. }
+    FArchiveList: TStringList;
+    FArchiveIds: array of Integer;   { the jobs of the last Off still running }
+    FArchiveFolder: string;
+    FArchiveTime: TArchiveTime;
+    FArchiveDone, FArchiveFailed: Integer;
+    FArchiveVerb: string;
+    FArchiveNote: string;         { said when the refresh after it is done }
     FNextUndoId: Integer;
     FNextJobId: Integer;
     FJobsInFlight: Integer;      { copies / moves / deletes not reported yet }
@@ -915,7 +944,9 @@ type
     procedure ClimbUp(ACommand: TCommand);
     function SecondSlotClick(ASlot: Integer; AButton: TOverlayButton): Boolean;
     procedure QueueJob(var AJob: TFileJob);
-    procedure StartMove(var AJob: TFileJob);
+    { AShow: the next image shown at once (Archive mode moves many and
+      shows once). }
+    procedure StartMove(var AJob: TFileJob; AShow: Boolean = True);
     procedure HandleFileJobDone(const AResult: TFileJobResult);
     procedure AddUndo(const AJob: TFileJob; const APlaced: string);
     function UndoIndex(AId: Integer): Integer;
@@ -925,6 +956,13 @@ type
     procedure PruneImageUndo;
     function ImageUndoIndex: Integer;
     procedure ImageUndo(AIndex: Integer);
+    { A treated image (a Fiji result, filters applied, a crop, a resize)
+      about to be shown: Undo brings back what is shown now, Redo is
+      cleared (Dec 23 2026). }
+    procedure PushImageUndo(const AImage: IDecodedImage; const ATitle, APrefix: string;
+      AKeepFilters: Boolean);
+    { Redo can go: what it would bring back follows what is shown. }
+    function RedoReady: Boolean;
     procedure DeleteUndo(AIndex: Integer);
     procedure SortNote(const AStatus, AFooter: string; ADurationMs: Double);
     { Icons (stage 2). }
@@ -1133,6 +1171,28 @@ type
     function EditionUndoFirst: Boolean;
     { The menu's text for Undo; '' = nothing to take back. }
     function UndoCaption: string;
+    { Dec 23 2026: the image Undo took back, again; the menu's text for
+      it ('' = nothing to redo). }
+    procedure RedoLast;
+    function RedoCaption: string;
+    { Archive mode (Dec 23 2026): on / off (right-click menu); possible
+      only with Double Commander as the file manager. }
+    function ArchiveMode: Boolean;
+    function CanArchive: Boolean;
+    procedure SetArchiveMode(AOn: Boolean);
+    procedure HandleArchiveButton(AButton: TArchiveButton);
+    { The bar's state and the filter panel's room for it. }
+    procedure ArchiveBarChanged;
+    { A new image shown: noted while On (not paused). }
+    procedure ArchiveNoteShown(const AFileName: string);
+    { Off: the folder, the moves / copies. }
+    procedure ArchiveFinish;
+    { The images noted (the trail's noted ones, in order). }
+    function ArchiveCount: Integer;
+    procedure ArchiveNotedFiles(AFiles: TStrings);
+    procedure ArchiveMark(AIndex: Integer; ANoted: Boolean);
+    function TakeArchiveJob(AId: Integer): Boolean;
+    procedure ArchiveBatchDone;
     { The panel opened by the menu or a key (stays until the mouse has
       been on it), or closed. }
     procedure ShowSortPanel(AShow: Boolean);
@@ -1505,6 +1565,10 @@ begin
   FStlSection := TStlSection.Create;
   FStlSection.OnChange := @HandleStlSectionChange;
   RegisterPanelSection(FStlSection);
+  { Archive mode (Dec 23 2026). }
+  FArchiveList := TStringList.Create;
+  if ArchiveBar <> nil then
+    ArchiveBar.OnButton := @HandleArchiveButton;
 end;
 
 destructor TMView.Destroy;
@@ -1533,6 +1597,12 @@ begin
   end;
 
   { No layer repaints a viewer that is going; no figure from it. }
+  if (ArchiveBar <> nil) and (TMethod(ArchiveBar.OnButton).Data = Pointer(Self)) then
+  begin
+    ArchiveBar.OnButton := nil;
+    ArchiveBar.SetState(False, False, False, False, 0);
+  end;
+  FreeAndNil(FArchiveList);
   OnOverlayChanged := nil;
   OnViewerNote := nil;
   OnAimLoupe := nil;
@@ -2027,11 +2097,15 @@ begin
     begin
       if QuietFile <> '' then
         FNavigator.SelectFile(QuietFile);
-      if FMissingCount = 1 then
+      { Archive mode's refresh (Dec 23 2026): its own note. }
+      if FArchiveNote <> '' then
+        ShowStatus(FArchiveNote + '  (folder refreshed)', 6000)
+      else if FMissingCount = 1 then
         ShowStatus('folder refreshed (1 missing file dropped)', 5000)
       else
         ShowStatus(Format('folder refreshed (%d missing files dropped)', [FMissingCount]), 5000);
       FMissingCount := 0;
+      FArchiveNote := '';
     end;
     if FNotFound <> '' then
     begin
@@ -2128,6 +2202,8 @@ begin
     FShownSinceMs := NowMs;
     { The magnifier wants the real pixels at once. }
     FFullAllowed := (FConfig.RefineDelayMs <= 0) or MagnifierOn;
+    { Archive mode (Dec 23 2026): noted while On. }
+    ArchiveNoteShown(FileName);
   end;
 
   { Lists that follow a folder (Dec 15 2026). }
@@ -3448,6 +3524,11 @@ begin
         UndoLast;
         Exit;
       end;
+    cmdRedo:
+      begin
+        RedoLast;
+        Exit;
+      end;
     cmdSideBySide:
       ;   { the main form does it (windows are its business) }
 
@@ -4131,7 +4212,8 @@ begin
     repeat
       if (SearchRec.Attr and faDirectory) <> 0 then
         Continue;
-      if IsSupportedImageFile(SearchRec.Name) or IsContainerName(SearchRec.Name) then
+      if IsSupportedImageFile(SearchRec.Name)
+        or IsContainerName(IncludeTrailingPathDelimiter(AFolder) + SearchRec.Name) then
         Exit(True);
     until FindNext(SearchRec) <> 0;
   finally
@@ -4306,25 +4388,7 @@ begin
   Key.FileTime := Now;
   Img := TDecodedImage.Create(Key, qlFull, ABitmap);
   { Day 31 (user): Undo brings back what is shown now. }
-  PruneImageUndo;
-  if Length(FImageUndo) >= 10 then
-    Delete(FImageUndo, 0, 1);
-  SetLength(FImageUndo, Length(FImageUndo) + 1);
-  with FImageUndo[High(FImageUndo)] do
-  begin
-    Stamp := NextUndoStamp;
-    Shown := Img;
-    if FShowingPaste and Assigned(FCurrentImage) then
-    begin
-      Prev := FCurrentImage;
-      PrevTitle := FScratchTitle;
-      PrevPrefix := FScratchPrefix;
-      PrevSavedAs := FPasteSavedAs;
-    end
-    else
-      Prev := nil;
-    Caption := 'Undo ' + ATitle;
-  end;
+  PushImageUndo(Img, ATitle, ASaveName, False);
   { The same way round as the image it came from. }
   Angle := FRenderer.View.Angle;
   ShowScratch(Img, ATitle, ASaveName);
@@ -4899,6 +4963,7 @@ begin
   NoteDerivedImage(Key.FileName, FCurrentImage.Key.FileName, 'crop', FullW, FullH, 1, 1,
     Sel.Angle);
   { The same image, closer: the filters stay (Phase H). }
+  PushImageUndo(Cropped, 'Cropped from ' + SourceName + Note, SourceName + '_crop', True);
   FKeepFilters := True;
   try
     ShowScratch(Cropped, 'Cropped from ' + SourceName + Note, SourceName + '_crop');
@@ -5627,9 +5692,13 @@ begin
   FPanelReserve := Reserve;
   FPanel.SetViewSize(W, Max(0, H - Reserve), Scale);
   UpdatePanel;
+  if ArchiveBar <> nil then
+    ArchiveBar.SetViewSize(W, H, Scale);
   if Assigned(FFilterPanel) then
   begin
     FFilterPanel.SetViewSize(W, H, Scale);
+    if ArchiveBar <> nil then
+      FFilterPanel.SetTopReserve(ArchiveBar.ReservedHeight);
     UpdateFilterPanel;
   end;
 end;
@@ -6149,7 +6218,7 @@ begin
   Mover.Add(AJob);
 end;
 
-procedure TMView.StartMove(var AJob: TFileJob);
+procedure TMView.StartMove(var AJob: TFileJob; AShow: Boolean);
 var
   M: TMoveUnderWay;
 begin
@@ -6177,7 +6246,8 @@ begin
   M.JobId := AJob.Id;
   SetLength(FMoves, Length(FMoves) + 1);
   FMoves[High(FMoves)] := M;
-  ShowCurrent;
+  if AShow then
+    ShowCurrent;
 end;
 
 procedure TMView.SortCurrent(ASlot: Integer; AMove: Boolean);
@@ -6349,17 +6419,130 @@ var
 begin
   E := FImageUndo[AIndex];
   Delete(FImageUndo, AIndex, Length(FImageUndo) - AIndex);
+  { For Redo (Dec 23 2026): the image as it is now (saved or not). }
+  E.ShownSavedAs := FPasteSavedAs;
+  if Length(FImageRedo) >= 10 then
+    Delete(FImageRedo, 0, 1);
+  SetLength(FImageRedo, Length(FImageRedo) + 1);
+  FImageRedo[High(FImageRedo)] := E;
   Angle := FRenderer.View.Angle;
-  if E.Prev <> nil then
+  FKeepFilters := E.KeepFilters;
+  try
+    if E.Prev <> nil then
+    begin
+      ShowScratch(E.Prev, E.PrevTitle, E.PrevPrefix);
+      FPasteSavedAs := E.PrevSavedAs;
+      if Angle <> 0 then
+        FRenderer.RotateBy(Angle);
+    end
+    else
+      ShowCurrent;            { the file, as before (the unsaved image goes) }
+  finally
+    FKeepFilters := False;
+  end;
+  ShowStatus(E.Caption + ' - done (R or Ctrl+Y: redo)', 3000);
+  UpdateInfo;
+  Refresh;
+end;
+
+procedure TMView.PushImageUndo(const AImage: IDecodedImage; const ATitle, APrefix: string;
+  AKeepFilters: Boolean);
+begin
+  PruneImageUndo;
+  FImageRedo := nil;              { a new treatment: nothing to redo }
+  if Length(FImageUndo) >= 10 then
+    Delete(FImageUndo, 0, 1);
+  SetLength(FImageUndo, Length(FImageUndo) + 1);
+  with FImageUndo[High(FImageUndo)] do
   begin
-    ShowScratch(E.Prev, E.PrevTitle, E.PrevPrefix);
-    FPasteSavedAs := E.PrevSavedAs;
-    if Angle <> 0 then
-      FRenderer.RotateBy(Angle);
-  end
+    Stamp := NextUndoStamp;
+    Shown := AImage;
+    ShownTitle := ATitle;
+    ShownPrefix := APrefix;
+    ShownSavedAs := '';
+    KeepFilters := AKeepFilters;
+    BaseFile := '';
+    if FShowingPaste and Assigned(FCurrentImage) then
+    begin
+      Prev := FCurrentImage;
+      PrevTitle := FScratchTitle;
+      PrevPrefix := FScratchPrefix;
+      PrevSavedAs := FPasteSavedAs;
+    end
+    else
+    begin
+      Prev := nil;
+      PrevTitle := '';
+      PrevPrefix := '';
+      PrevSavedAs := '';
+      if FNavigator.HasCurrentImage then
+        BaseFile := FNavigator.CurrentFileName;
+    end;
+    Caption := 'Undo ' + ATitle;
+  end;
+end;
+
+function TMView.RedoReady: Boolean;
+var
+  E: TImageUndoEntry;
+begin
+  Result := False;
+  if Length(FImageRedo) = 0 then
+    Exit;
+  E := FImageRedo[High(FImageRedo)];
+  if E.Prev <> nil then
+    Result := FShowingPaste and (FCurrentImage = E.Prev)
   else
-    ShowCurrent;            { the file, as before (the unsaved image goes) }
-  ShowStatus(E.Caption + ' - done', 3000);
+    Result := (not FShowingPaste) and FNavigator.HasCurrentImage
+      and SameText(FNavigator.CurrentFileName, E.BaseFile);
+  { Something else on screen since: what Undo took back is gone. }
+  if not Result then
+    FImageRedo := nil;
+end;
+
+function TMView.RedoCaption: string;
+var
+  T: string;
+begin
+  Result := '';
+  if not RedoReady then
+    Exit;
+  T := FImageRedo[High(FImageRedo)].Caption;
+  if Copy(T, 1, 5) = 'Undo ' then
+    Delete(T, 1, 5);
+  Result := 'Redo ' + T;
+end;
+
+procedure TMView.RedoLast;
+var
+  E: TImageUndoEntry;
+  Angle: Double;
+begin
+  if not RedoReady then
+  begin
+    ShowStatus('nothing to redo', 2000);
+    Exit;
+  end;
+  E := FImageRedo[High(FImageRedo)];
+  SetLength(FImageRedo, Length(FImageRedo) - 1);
+  { Back onto the undo list (Undo goes back again: before / after). }
+  PruneImageUndo;
+  if Length(FImageUndo) >= 10 then
+    Delete(FImageUndo, 0, 1);
+  E.Stamp := NextUndoStamp;
+  SetLength(FImageUndo, Length(FImageUndo) + 1);
+  FImageUndo[High(FImageUndo)] := E;
+  Angle := FRenderer.View.Angle;
+  FKeepFilters := E.KeepFilters;
+  try
+    ShowScratch(E.Shown, E.ShownTitle, E.ShownPrefix);
+  finally
+    FKeepFilters := False;
+  end;
+  FPasteSavedAs := E.ShownSavedAs;
+  if Angle <> 0 then
+    FRenderer.RotateBy(Angle);
+  ShowStatus('Redo ' + Copy(E.Caption, 6, MaxInt) + ' (Ctrl+Z: undo)', 3000);
   UpdateInfo;
   Refresh;
 end;
@@ -6496,7 +6679,7 @@ var
   I, U: Integer;
   M: TMoveUnderWay;
   Entry: TUndoEntry;
-  HadMove, Changed, BackHome: Boolean;
+  HadMove, Changed, BackHome, IsArchive: Boolean;
 begin
   J := AResult.Job;
   if J.Kind = fjIcon then
@@ -6504,6 +6687,7 @@ begin
     HandleIconWritten(AResult);
     Exit;
   end;
+  IsArchive := TakeArchiveJob(J.Id);
   Name := ExtractFileName(J.Source);
   Changed := False;
   if (J.Kind in [fjSort, fjDelete]) and (FJobsInFlight > 0) then
@@ -6694,10 +6878,372 @@ begin
     ShowCurrent
   else
     UpdateInfo;
+  { Archive mode (Dec 23 2026): one note for the whole series (a failure
+    at once). }
+  if IsArchive then
+  begin
+    if AResult.OK then
+      Inc(FArchiveDone)
+    else
+    begin
+      Inc(FArchiveFailed);
+      SortNote(Status, Footer, 10000);
+    end;
+    if Length(FArchiveIds) = 0 then
+      ArchiveBatchDone;
+    Exit;
+  end;
   if AResult.OK then
     SortNote(Status, Footer, SortNoteMs)
   else
     SortNote(Status, Footer, 10000);
+end;
+
+{ ---- Archive mode (Dec 23 2026, user request) ------------------------
+
+  Right-click menu "Archive mode": a bar at the top left (uArchiveBar).
+  On notes the image shown and every image viewed after it; Pause /
+  Paused stops and resumes noting; Off makes the next numbered folder
+  (00001 ...) in [Directories] ArchiveDir through Double Commander (its
+  remote control: cm_MakeDir), gives it the first image's date, and moves
+  (or copies) the images into it as sort jobs (each one undoable); a move
+  goes on to the next image. When all are done: one note, the folder
+  shown is scanned again quietly, the sort panel looked at again, and
+  Double Commander's inactive panel shows ArchiveDir while VV follows it
+  (FollowDirManager). Cancel drops the list. Only with Double Commander:
+  there the folders are renamed, moved and sent to a sort list. }
+
+function TMView.ArchiveMode: Boolean;
+begin
+  Result := FArchiveOn;
+end;
+
+function TMView.CanArchive: Boolean;
+var
+  FM: TFileManager;
+begin
+  FM := FileManager;
+  Result := (FM <> nil) and FM.CanMakeFolder;
+end;
+
+procedure TMView.ArchiveBarChanged;
+begin
+  if ArchiveBar = nil then
+    Exit;
+  ArchiveBar.SetState(FArchiveOn, FArchiveCopy, FArchiveSelecting, FArchivePaused,
+    ArchiveCount);
+  if Assigned(FFilterPanel) then
+  begin
+    FFilterPanel.SetTopReserve(ArchiveBar.ReservedHeight);
+    UpdateFilterPanel;
+  end;
+  Refresh;
+end;
+
+procedure TMView.SetArchiveMode(AOn: Boolean);
+begin
+  if AOn = FArchiveOn then
+    Exit;
+  if AOn and not CanArchive then
+  begin
+    ShowNote('Archive mode works with Double Commander only ([FileManager] DirManager=1, '
+      + '[Directories] DoubleCommander=)', 6000);
+    Exit;
+  end;
+  if (not AOn) and (ArchiveCount > 0) then
+    StatusNote('Archive mode off: the ' + IntToStr(ArchiveCount)
+      + ' images noted were dropped (nothing moved)', 5000)
+  else if AOn then
+    StatusNote('Archive mode: On notes the images you view, Off ' + LowerCase(ArchiveBar.Caption(abMoveCopy))
+      + 's them into a new folder in ' + FConfig.ArchiveDir, 5000)
+  else
+    StatusNote('Archive mode off', 2000);
+  FArchiveOn := AOn;
+  FArchiveSelecting := False;
+  FArchivePaused := False;
+  FArchiveList.Clear;
+  { The bar's size (the view may not have been laid out yet). }
+  if ArchiveBar <> nil then
+    ArchiveBar.SetViewSize(FPanelViewW, FPanelViewH, Max(FPanelScale, 0.5));
+  ArchiveBarChanged;
+end;
+
+function TMView.ArchiveCount: Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to FArchiveList.Count - 1 do
+    if FArchiveList.Objects[I] <> nil then
+      Inc(Result);
+end;
+
+procedure TMView.ArchiveNotedFiles(AFiles: TStrings);
+var
+  I: Integer;
+begin
+  AFiles.Clear;
+  for I := 0 to FArchiveList.Count - 1 do
+    if FArchiveList.Objects[I] <> nil then
+      AFiles.Add(FArchiveList[I]);
+end;
+
+procedure TMView.ArchiveMark(AIndex: Integer; ANoted: Boolean);
+begin
+  if ANoted then
+    FArchiveList.Objects[AIndex] := TObject(PtrInt(1))
+  else
+    FArchiveList.Objects[AIndex] := nil;
+end;
+
+{ The image shown while On (Dec 24 2026, user): a new one joins the
+  trail (noted unless paused); one already in it - the user went back -
+  ends the trail there (not while paused: then the series stays as it
+  is), so the series is always the sequence up to the image on screen. }
+procedure TMView.ArchiveNoteShown(const AFileName: string);
+var
+  I: Integer;
+begin
+  if not (FArchiveOn and FArchiveSelecting) then
+    Exit;
+  if (AFileName = '') or IsVirtualName(AFileName) then
+    Exit;
+  I := FArchiveList.IndexOf(AFileName);
+  if I >= 0 then
+  begin
+    if FArchivePaused then
+      Exit;
+    while FArchiveList.Count > I + 1 do
+      FArchiveList.Delete(FArchiveList.Count - 1);
+  end
+  else
+  begin
+    FArchiveList.Add(AFileName);
+    ArchiveMark(FArchiveList.Count - 1, not FArchivePaused);
+  end;
+  ArchiveBarChanged;
+end;
+
+procedure TMView.HandleArchiveButton(AButton: TArchiveButton);
+var
+  Name: string;
+  I: Integer;
+begin
+  case AButton of
+    abMoveCopy:
+      FArchiveCopy := not FArchiveCopy;
+    abOnOff:
+      if FArchiveSelecting then
+      begin
+        ArchiveFinish;
+        Exit;
+      end
+      else
+      begin
+        FArchiveSelecting := True;
+        FArchivePaused := False;
+        FArchiveList.Clear;
+        Name := '';
+        if FNavigator.HasCurrentImage and not FShowingPaste then
+          Name := FNavigator.CurrentFileName;
+        ArchiveNoteShown(Name);
+        StatusNote('Archive: noting the images you view (Off: ' + LowerCase(ArchiveBar.Caption(abMoveCopy))
+          + ' them into a new folder)', 3000);
+      end;
+    abPause:
+      if FArchiveSelecting then
+      begin
+        FArchivePaused := not FArchivePaused;
+        { Going on (Dec 24 2026, user): from the image shown, every image
+          noted so far kept (the image shown noted, wherever it is). }
+        if (not FArchivePaused) and FNavigator.HasCurrentImage and not FShowingPaste then
+        begin
+          Name := FNavigator.CurrentFileName;
+          if not IsVirtualName(Name) then
+          begin
+            I := FArchiveList.IndexOf(Name);
+            if I < 0 then
+            begin
+              FArchiveList.Add(Name);
+              I := FArchiveList.Count - 1;
+            end;
+            ArchiveMark(I, True);
+          end;
+        end;
+      end;
+    abCancel:
+      begin
+        if ArchiveCount > 0 then
+          StatusNote('Archive: the list (' + IntToStr(ArchiveCount) + ' images) dropped', 3000);
+        FArchiveSelecting := False;
+        FArchivePaused := False;
+        FArchiveList.Clear;
+      end;
+  end;
+  ArchiveBarChanged;
+end;
+
+procedure TMView.ArchiveFinish;
+var
+  FM: TFileManager;
+  Base, Name, FileName: string;
+  Files: TStringList;
+  Job: TFileJob;
+  I, Missing: Integer;
+  Moving: Boolean;
+begin
+  if ArchiveCount = 0 then
+  begin
+    FArchiveList.Clear;
+    FArchiveSelecting := False;
+    FArchivePaused := False;
+    ArchiveBarChanged;
+    StatusNote('Archive: no images noted', 3000);
+    Exit;
+  end;
+  if Length(FArchiveIds) > 0 then
+  begin
+    ShowNote('Archive: the last series is still being ' + FArchiveVerb + ' - Off again in a moment', 4000);
+    Exit;
+  end;
+  FM := FileManager;
+  if (FM = nil) or not FM.CanMakeFolder then
+  begin
+    ShowNote('Archive mode works with Double Commander only - the list is kept', 6000);
+    Exit;
+  end;
+  if not FM.IsRunning then
+  begin
+    ShowNote('Double Commander is not running - start it and click Off again (the list of '
+      + IntToStr(ArchiveCount) + ' images is kept)', 8000);
+    Exit;
+  end;
+  Base := ExcludeTrailingPathDelimiter(FConfig.ArchiveDir);
+  if (Base = '') or (not DirectoryExists(Base) and not FM.MakeFolder(Base)
+    and not ForceDirectories(Base)) then
+  begin
+    ShowNote('Archive: the folder ' + Base + ' ([Directories] ArchiveDir) can''t be made', 8000);
+    Exit;
+  end;
+  Name := NextArchiveName(Base);
+  FArchiveFolder := IncludeTrailingPathDelimiter(Base) + Name;
+  if not FM.MakeFolder(FArchiveFolder) then
+  begin
+    ShowNote('Double Commander could not make ' + FArchiveFolder + ': ' + FM.Info
+      + ' (the list is kept)', 8000);
+    Exit;
+  end;
+  { The folder dated as its first image. }
+  Files := TStringList.Create;
+  ArchiveNotedFiles(Files);
+  FArchiveTime := ReadArchiveTime(Files[0]);
+  ApplyArchiveTime(FArchiveFolder, FArchiveTime);
+
+  Moving := not FArchiveCopy;
+  if Moving then
+    FArchiveVerb := 'moved'
+  else
+    FArchiveVerb := 'copied';
+  FArchiveDone := 0;
+  FArchiveFailed := 0;
+  FArchiveIds := nil;
+  Missing := 0;
+  try
+    { The list is closed: the next images are not noted. }
+    FArchiveList.Clear;
+    FArchiveSelecting := False;
+    FArchivePaused := False;
+    if Moving then
+    begin
+      StopAnimation;
+      SetMagnifier(False);
+    end;
+    for I := 0 to Files.Count - 1 do
+    begin
+      FileName := Files[I];
+      if not FileExists(FileName) then
+      begin
+        Inc(Missing);
+        Continue;
+      end;
+      Job := Default(TFileJob);
+      if Moving then
+        Job.Action := faMove
+      else
+        Job.Action := faCopy;
+      Job.Kind := fjSort;
+      Job.Source := FileName;
+      Job.TargetDir := FArchiveFolder;
+      Job.CreateTarget := True;
+      Job.Slot := -1;
+      Job.Caption := 'archive ' + Name;
+      Job.UndoOf := -1;
+      Job.SameRun := True;          { no sort list moves its folder up }
+      if Moving then
+        StartMove(Job, False)
+      else
+        QueueJob(Job);
+      SetLength(FArchiveIds, Length(FArchiveIds) + 1);
+      FArchiveIds[High(FArchiveIds)] := Job.Id;
+    end;
+  finally
+    Files.Free;
+  end;
+  ArchiveBarChanged;
+  { A move: on to the next image (once). }
+  if Moving then
+    ShowCurrent;
+  { Double Commander's other panel: the archive, while VV follows it. }
+  if FFollowMode > 0 then
+    FM.ShowFolder(Base, fpInactive);
+  if Length(FArchiveIds) = 0 then
+  begin
+    StatusNote('Archive: the images noted are gone (' + IntToStr(Missing) + ' missing) - '
+      + Name + ' stays empty', 6000);
+    Exit;
+  end;
+  if Missing > 0 then
+    StatusNote(Format('archiving %d images into %s ... (%d no longer there)',
+      [Length(FArchiveIds), Name, Missing]), 4000)
+  else
+    StatusNote(Format('archiving %d images into %s ...', [Length(FArchiveIds), Name]), 4000);
+end;
+
+function TMView.TakeArchiveJob(AId: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(FArchiveIds) do
+    if FArchiveIds[I] = AId then
+    begin
+      Delete(FArchiveIds, I, 1);
+      Exit(True);
+    end;
+end;
+
+procedure TMView.ArchiveBatchDone;
+var
+  Text: string;
+begin
+  { The date again (elsewhere than Windows the folder's time is its
+    modification time, which the files just changed). }
+  ApplyArchiveTime(FArchiveFolder, FArchiveTime);
+  Text := Format('archived: %d images %s into %s', [FArchiveDone, FArchiveVerb, FArchiveFolder]);
+  if FArchiveFailed > 0 then
+    Text := Text + Format('  (%d failed)', [FArchiveFailed]);
+  SortNote(Text, 'archived ' + IntToStr(FArchiveDone) + LineEnding + ExtractFileName(FArchiveFolder),
+    SortNoteMs * 2);
+  FArchiveNote := Text;
+  { The folder shown and the sort panel's folders looked at again, quietly. }
+  if (not FMissingRescan) or (NowMs - FMissingRescanMs > 30000) then
+  begin
+    FMissingRescan := True;
+    FMissingRescanMs := NowMs;
+    Application.QueueAsyncCall(@MissingRescan, 0);
+  end;
+  RequestIcons(False);
+  UpdatePanel;
 end;
 
 procedure TMView.ShowSortPanel(AShow: Boolean);
@@ -7792,6 +8338,8 @@ begin
     Note := '  (from the quick view: the full image wasn''t loaded yet)';
   Angle := FRenderer.View.Angle;
   { The same image, another size: the filters stay (as for a crop). }
+  PushImageUndo(Resized, Format('Resized to %d x %d: ', [W, H]) + SourceName + Note,
+    SourceName + Format('_%dx%d', [W, H]), True);
   FKeepFilters := True;
   try
     ShowScratch(Resized, Format('Resized to %d x %d: ', [W, H]) + SourceName + Note,
@@ -9452,6 +10000,8 @@ begin
     if Assigned(FFilterPanel) then
       FFilterPanel.AutoOn := False;
   end;
+  PushImageUndo(Copied, 'Filters applied to ' + SourceName + ' (' + Copy(Suffix, 2, MaxInt) + ')'
+    + Note, SourceName + Suffix, False);
   ShowScratch(Copied, 'Filters applied to ' + SourceName + ' (' + Copy(Suffix, 2, MaxInt) + ')'
     + Note, SourceName + Suffix);
   if FFiltersLocked then

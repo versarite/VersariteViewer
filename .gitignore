@@ -41,3 +41,9 @@ test/images/gif/frames/
 # source.old ...): only source/ is the code
 source.*/
 source_*/
+
+# Thorlabs camera recording (Dec 2026): a Lab function, kept out until
+# the next Lab version
+source/microscopy/uThorCam.pas
+source/microscopy/uTiffMovieWriter.pas
+test/ThorCamRecord.*

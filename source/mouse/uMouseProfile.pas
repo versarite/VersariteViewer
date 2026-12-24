@@ -124,7 +124,7 @@ type
     maZoomMode, maRotateMode,
     maFullscreen, maInfo, maDiagnostics, maMenu,
     maPaste, maSaveImage, maEditMode, maEditOn, maEditOff, maCrop, maRescan,
-    maSortPanel, maDeleteImage, maUndo, maSideBySide,
+    maSortPanel, maDeleteImage, maUndo, maRedo, maSideBySide,
     maFilterPanel, maLockFilters, maResetFilters,
     maAutoLevels, maAutoLevelsMode, maApplyFilters, maResizeToShown, maMagnifier,
     maRapidSelection, maRapidKey, maPreviewStrip,
@@ -302,6 +302,10 @@ function IsAssignableKey(AKey: Word): Boolean;
 function KeyCodeName(AKey: Word): string;
 function ParseKeyName(const AText: string; out AKey: Word): Boolean;
 { 0 .. 9 for a digit key (top row or number pad), else -1. }
+const
+  { The key for Redo when [Keys] doesn't set it ('R'). }
+  DefaultRedoKey = $52;
+
 function KeyDigit(AKey: Word): Integer;
 
 implementation
@@ -332,7 +336,7 @@ const
     'ZoomMode', 'RotateMode',
     'Fullscreen', 'Info', 'Diagnostics', 'Menu',
     'Paste', 'SaveImage', 'EditMode', 'EditModeOn', 'EditModeOff', 'CropSelection', 'Rescan',
-    'SortPanel', 'DeleteImage', 'Undo', 'SideBySide',
+    'SortPanel', 'DeleteImage', 'Undo', 'Redo', 'SideBySide',
     'FilterPanel', 'LockFilters', 'ResetFilters',
     'AutoLevels', 'AutoLevelsMode', 'ApplyFilters', 'ResizeToShown', 'Magnifier',
     'RapidSelection', 'RapidKey', 'TogglePreview',
@@ -355,6 +359,7 @@ const
     'Edit mode off', 'Crop the selection', 'Read the folders again',
     'Sort panel open / closed', 'Delete image (into the deleted-files folder)',
     'Undo the last copy / move / delete',
+    'Redo: the treated image Undo took back, again (before / after)',
     'Side by side with Total Commander (on / off)',
     'Filter panel open / closed', 'Lock filters on / off', 'Reset the filters',
     'Auto black / white point (once)', 'Auto black / white point for every image (on / off)',
@@ -1023,6 +1028,14 @@ begin
   begin
     SetLength(Result, 1);
     Result[0] := maRapidKey;
+    Exit;
+  end;
+  { R without an entry: Redo (Dec 23 2026, user: undo / redo to compare
+    an image before and after a treatment). [Keys] R = ... changes it. }
+  if (Length(FKeys[AKey]) = 0) and (AKey = DefaultRedoKey) then
+  begin
+    SetLength(Result, 1);
+    Result[0] := maRedo;
     Exit;
   end;
   N := 0;

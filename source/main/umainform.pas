@@ -187,6 +187,7 @@ type
     { Rotate losslessly (1.1): JPEGs only; Tag = the TOrientOp. }
     FRotateItem: TMenuItem;
     FUndoItem: TMenuItem;
+    FRedoItem: TMenuItem;
     FSortMenu: TPopupMenu;       { a slot's "..." menu / the "+" menu (Phase G) }
     FSortMenuSlot: Integer;      { the slot it is for; -1 = a new slot }
     FSortMenuIcons: TStringList; { the icon files offered in it (names in the icon folder) }
@@ -200,6 +201,8 @@ type
     FMoveTopItem, FMoveUpItem, FMoveDownItem: TMenuItem;
     { Rapid Selection on / off (Day 27, testers). }
     FRapidItem: TMenuItem;
+    { Archive mode on / off (Dec 23 2026, user), under Rapid sorting. }
+    FArchiveItem: TMenuItem;
     { The sort panel and the scan bar, on / off (ticked while open). }
     FSortPanelItem: TMenuItem;
     { Dynamic sorting of the folder list shown (Day 32, user). }
@@ -232,6 +235,15 @@ type
       Tag = the entry's index. None in MView. }
     FExtensionItems: array of TMenuItem;
     FSideBySide: Boolean;
+    { Dec 23 2026 (user): the file manager's own place before side by
+      side (one screen: it was put into the right half); given back when
+      it comes to the front after side by side has ended - if it is still
+      in that half (else the user has placed it). }
+    FFMPrevRect: TRect;
+    FFMHavePrev: Boolean;
+    FFMRestorePending: Boolean;
+    FFMRestoreOnLeave: Boolean;     { can't tell what is in front (Linux): when VV loses the focus }
+    FFMFrontCheckAt: QWord;
     FSideWasFullscreen: Boolean;
     FSideBounds: TRect;
     FSideHaveBounds: Boolean;
@@ -332,6 +344,7 @@ type
     function HandleNamedAction(const AName: string): Boolean;
     procedure HandleDeleteMenuClick(Sender: TObject);
     procedure HandleUndoMenuClick(Sender: TObject);
+    procedure HandleRedoMenuClick(Sender: TObject);
     { Sorting (Phase G): the slot menu and what it does. }
     procedure HandleSortMenu(ASlot: Integer; const AScreen: TPoint);
     procedure AssignSortFolder(const AFolder: string);
@@ -377,6 +390,7 @@ type
     procedure HandleSlotMenuClosed(Sender: TObject);
     procedure UpdateSortMoveItems;
     procedure HandleRapidMenuClick(Sender: TObject);
+    procedure HandleArchiveMenuClick(Sender: TObject);
     procedure HandlePreviewStripMenuClick(Sender: TObject);
     procedure AddMenuLine;
     { The Total Commander entries: bold, Side by side deep green (user,
@@ -401,6 +415,15 @@ type
     function OtherMonitor(AMonitor: TMonitor): TMonitor;
     procedure MoveSelfToWork(const AFrom, ATo: TRect);
     procedure CheckSideBySideWait;
+    { The file manager back to its place before side by side, when it is
+      in front (Dec 23 2026). }
+    procedure CheckFileManagerRestore(AForce: Boolean);
+    { Its place before side by side, once (not again while it hasn't got
+      it back yet: then it is still in the half). }
+    { ACached: the place learned last (IsShown just asked), no question. }
+    procedure RememberFileManagerPlace(ACached: Boolean);
+    procedure UpdateSideItem;
+    function InSideHalf(const R: TRect): Boolean;
     procedure SetSlotIcon(ASlot: Integer; const AFile: string);
     function DropOnSortPanel(const FileNames: array of string): Boolean;
     procedure DetachViews;
@@ -730,6 +753,13 @@ begin
   FUndoItem.Caption := 'Undo';
   FUndoItem.OnClick := @HandleUndoMenuClick;
   FPopupMenu.Items.Add(FUndoItem);
+  { Redo (Dec 23 2026, user): the treated image Undo took back, again -
+    only while there is one (R, Ctrl+Y). }
+  FRedoItem := TMenuItem.Create(FPopupMenu);
+  FRedoItem.Caption := 'Redo';
+  FRedoItem.OnClick := @HandleRedoMenuClick;
+  FRedoItem.Visible := False;
+  FPopupMenu.Items.Add(FRedoItem);
   { 1.3 (user): for a start without a file, and for anyone who browses
     without Total Commander or Explorer. Also the command OpenFile. }
   Item := TMenuItem.Create(FPopupMenu);
@@ -811,6 +841,13 @@ begin
   FRapidItem.OnMeasureItem := @HandleStrongMenuMeasure;
   FRapidItem.OnClick := @HandleRapidMenuClick;
   FPopupMenu.Items.Add(FRapidItem);
+  { Archive mode (Dec 23 2026, user): a series of images noted while
+    browsing goes into a new numbered folder (Double Commander only);
+    ticked while on, its bar at the top left. }
+  FArchiveItem := TMenuItem.Create(FPopupMenu);
+  FArchiveItem.Caption := 'Archive mode';
+  FArchiveItem.OnClick := @HandleArchiveMenuClick;
+  FPopupMenu.Items.Add(FArchiveItem);
   { On / off (ticked while open; it also opens at the right edge). }
   FSortPanelItem := TMenuItem.Create(FPopupMenu);
   FSortPanelItem.Caption := 'Sort panel (side menu)';
@@ -1085,6 +1122,8 @@ begin
   FreeAndNil(FPopupMenu);
   FreeAndNil(FSortMenu);
   FUndoItem := nil;
+  FRedoItem := nil;
+  FArchiveItem := nil;
   FMakeIconItem := nil;
   { Leaving the viewer: back to the place before side by side (two
     screens: only if MView was the one moved). }
@@ -1698,6 +1737,10 @@ begin
     FMView.TutorKey(False);   { Alt's release goes to the other program }
   end;
   AltReset;                   { no half tap survives (Alt+Tab) }
+  { Where the window in front can't be known (Linux): VV losing the
+    focus counts as the file manager coming to the front. }
+  if FFMRestorePending and FFMRestoreOnLeave then
+    CheckFileManagerRestore(True);
 end;
 
 procedure TMainForm.HandleCommand(Sender: TObject; ACommand: TCommand;
@@ -1739,9 +1782,11 @@ begin
       FUndoItem.Enabled := FUndoItem.Caption <> '';
       if FUndoItem.Caption = '' then
         FUndoItem.Caption := 'Undo';
+      FRedoItem.Caption := FMView.RedoCaption;
+      FRedoItem.Visible := FRedoItem.Caption <> '';
       FMakeIconItem.Enabled := FMView.CanMakeIcon;
       FRotateItem.Visible := FMView.CanRotateLossless;
-      FSideItem.Checked := FSideBySide;
+      UpdateSideItem;
       FSortPanelItem.Checked := FMView.SortPanelVisible;
       FDynamicItem.Checked := FMView.SortListDynamic;
       FDynamicItem.Enabled := not FMView.RapidSelection;
@@ -1767,6 +1812,12 @@ begin
       for Order := Low(TSortMode) to High(TSortMode) do
         FSortOrderItems[Order].Checked := FMView.SortOrder = Order;
       FRapidItem.Checked := FMView.RapidSelection;
+      FArchiveItem.Checked := FMView.ArchiveMode;
+      FArchiveItem.Enabled := FMView.ArchiveMode or FMView.CanArchive;
+      if FArchiveItem.Enabled then
+        FArchiveItem.Caption := 'Archive mode'
+      else
+        FArchiveItem.Caption := 'Archive mode  (needs Double Commander)';
       { The edition's entries ask the edition (nil test: enabled /
         unchecked). }
       for I := 0 to High(FExtensionItems) do
@@ -2133,6 +2184,11 @@ begin
   FMView.Execute(cmdPreviewStrip);
 end;
 
+procedure TMainForm.HandleArchiveMenuClick(Sender: TObject);
+begin
+  FMView.SetArchiveMode(not FMView.ArchiveMode);
+end;
+
 procedure TMainForm.HandleRapidMenuClick(Sender: TObject);
 begin
   FMView.SetRapidSelection(not FMView.RapidSelection);
@@ -2173,6 +2229,11 @@ end;
 procedure TMainForm.HandleUndoMenuClick(Sender: TObject);
 begin
   FMView.Execute(cmdUndo);
+end;
+
+procedure TMainForm.HandleRedoMenuClick(Sender: TObject);
+begin
+  FMView.Execute(cmdRedo);
 end;
 
 function IsIconFileName(const AName: string): Boolean;
@@ -3103,6 +3164,12 @@ begin
     window is there. }
   if (FSideWaitUntil > 0) or (FSideAgainAt > 0) then
     CheckSideBySideWait;
+  { After side by side: the file manager its own size again once in front. }
+  if FFMRestorePending and (GetTickCount64 >= FFMFrontCheckAt) then
+  begin
+    FFMFrontCheckAt := GetTickCount64 + 250;
+    CheckFileManagerRestore(False);
+  end;
   { Viewer: the window's place, once it has stopped moving. }
   if FBoundsDirty and Assigned(FMView)
     and (GetTickCount64 - FBoundsChangedTick >= BoundsSaveDelayMs) then
@@ -3375,6 +3442,12 @@ begin
       FMView.ShowNote('back from side by side (' + FMName + ' stays where it is)', 4000);
       Exit;
     end;
+    { One screen: the file manager was put into the right half; it gets
+      its own place back when it comes to the front (Dec 23 2026). }
+    FFMRestorePending := FFMHavePrev;
+    FFMRestoreOnLeave := FFMRestorePending and (FileManager <> nil)
+      and (FileManager.FrontState < 0);
+    FFMFrontCheckAt := GetTickCount64 + 500;
     if FFullscreen then
     begin
       { Fullscreen meanwhile (1.1): it stays; leaving it later goes to
@@ -3389,7 +3462,11 @@ begin
       if FSideWasFullscreen then
         SetFullscreen(True);
     end;
-    FMView.ShowNote('back from side by side (' + FMName + ' stays where it is)', 4000);
+    if FFMRestorePending then
+      FMView.ShowNote('back from side by side (' + FMName + ' gets its own size back when you '
+        + 'bring it to the front)', 5000)
+    else
+      FMView.ShowNote('back from side by side (' + FMName + ' stays where it is)', 4000);
     Exit;
   end;
 
@@ -3439,6 +3516,11 @@ begin
     if not PlaceWindow(Handle, LeftHalf) then
       BoundsRect := LeftHalf;
   end;
+
+  { Dec 23 2026: its own place, asked before it is told the folder (busy
+    with that, a further question might go unanswered in time). }
+  if Running and (FSideScreens = 0) then
+    RememberFileManagerPlace(False);
 
   { Total Commander: into this image's folder (started if not running). }
   if FMView.Navigator.HasCurrentImage then
@@ -3522,6 +3604,10 @@ end;
 
 procedure TMainForm.PlaceTotalCommander;
 begin
+  { Dec 24 2026 (user): its window right under VV's, over whatever was
+    between them (placing doesn't change the depth). }
+  if (FSideScreens = 0) and (FileManager <> nil) then
+    FileManager.PlaceUnder(Handle);
   if FSideScreens > 0 then
     FMView.ShowNote(ArrangeTwoScreens
       + '   (the same menu entry again: back)', 5000)
@@ -3623,7 +3709,10 @@ begin
       if FSideScreens > 0 then
         ArrangeTwoScreens            { quietly: the note was given }
       else
+      begin
         FM.PlaceAt(FSideRight);      { quietly: the note was given }
+        FM.PlaceUnder(Handle);
+      end;
     end;
     Exit;
   end;
@@ -3632,6 +3721,9 @@ begin
   if Running and FM.IsShown then
   begin
     FSideWaitUntil := 0;
+    { Just started: the place it came up at is its own. }
+    if FSideScreens = 0 then
+      RememberFileManagerPlace(True);
     PlaceTotalCommander;
     { Once more a moment later: a window just shown may still settle
       (Double Commander re-applies an early place itself as well). }
@@ -3642,6 +3734,125 @@ begin
     FSideWaitUntil := 0;
     FMView.ShowNote(FMName + '''s window did not appear', 6000);
   end;
+end;
+
+{ ---- After side by side (Dec 23 2026, user) ----------------------------
+
+  Side by side on one screen puts the file manager into the right half.
+  Its own place is remembered first; after side by side has ended it
+  gets it back as soon as its window comes to the front (Windows: the
+  foreground window is checked four times a second; Linux, where that
+  can't be known: when VersariteViewer is no longer the active program) - but only if it
+  is still in that half (moved or resized by hand meanwhile: it stays).
+  Side by side again before that: the place remembered stays the old one. }
+
+procedure TMainForm.RememberFileManagerPlace(ACached: Boolean);
+var
+  FM: TFileManager;
+  R: TRect;
+  Got: Boolean;
+begin
+  FM := FileManager;
+  if FM = nil then
+    Got := False
+  else if ACached then
+    Got := FM.LastWindowRect(R)
+  else
+    Got := FM.WindowRect(R);
+  Got := Got and (R.Right - R.Left > 50) and (R.Bottom - R.Top > 50);
+  FFMRestorePending := False;
+  FFMRestoreOnLeave := False;
+  { Still in the half (it hasn't had its place back yet): the place
+    before that counts - never the half itself. Not known: the one known
+    stays. }
+  if (not Got) or InSideHalf(R) then
+    Exit;
+  FFMHavePrev := True;
+  FFMPrevRect := R;
+end;
+
+{ R is (about) the right half of side by side. }
+function TMainForm.InSideHalf(const R: TRect): Boolean;
+const
+  Slack = 48;    { px: frames and DPI rounding }
+begin
+  Result := (Abs(R.Left - FSideRight.Left) <= Slack) and (Abs(R.Top - FSideRight.Top) <= Slack)
+    and (Abs(R.Right - FSideRight.Right) <= Slack) and (Abs(R.Bottom - FSideRight.Bottom) <= Slack);
+end;
+
+procedure TMainForm.CheckFileManagerRestore(AForce: Boolean);
+var
+  FM: TFileManager;
+  R: TRect;
+  State: Integer;
+begin
+  if not FFMRestorePending or FSideBySide then
+  begin
+    if FSideBySide then
+      FFMRestorePending := False;
+    Exit;
+  end;
+  FM := FileManager;
+  if FM = nil then
+  begin
+    FFMRestorePending := False;
+    Exit;
+  end;
+  { Not connected at the moment (a dropped connection is made again
+    within a second): the next check. }
+  if not FM.IsRunning then
+    Exit;
+  if not AForce then
+  begin
+    State := FM.FrontState;
+    { Not known (Linux): VV no longer the active program counts. }
+    if State < 0 then
+    begin
+      if Application.Active then
+        Exit;
+    end
+    else if State <> 1 then
+      Exit;
+  end;
+  { No answer just now: the next check. }
+  if not FM.WindowRect(R) then
+    Exit;
+  FFMRestorePending := False;
+  FFMRestoreOnLeave := False;
+  if not InSideHalf(R) then
+  begin
+    { Placed by hand meanwhile: it stays. }
+    if Assigned(FMView) then
+      FMView.ShowNote(FMName + ' was moved meanwhile: left as it is', 3000);
+    Exit;
+  end;
+  if FM.PlaceAt(FFMPrevRect) then
+  begin
+    FFMHavePrev := False;
+    if Assigned(FMView) then
+      FMView.ShowNote(FMName + ' back to its own size', 2500);
+  end
+  else
+    FFMRestorePending := True;      { tried again at the next check }
+end;
+
+{ The menu entry says what a click does (Dec 23 2026, user): start side
+  by side, or end it. }
+procedure TMainForm.UpdateSideItem;
+begin
+  if FSideItem = nil then
+    Exit;
+  FSideItem.Checked := False;
+  if FSideBySide then
+  begin
+    if FSideScreens > 0 then
+      FSideItem.Caption := 'Side by side: on  -  end it (two screens)'
+    else
+      FSideItem.Caption := 'Side by side: on  -  end it (' + FMName
+        + ' gets its size back when in front)';
+  end
+  else
+    FSideItem.Caption := 'Side by side with ' + FMName;
 end;
 
 end.

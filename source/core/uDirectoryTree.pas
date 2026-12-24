@@ -358,7 +358,9 @@ begin
             user, Day 25): no folder of the tree, one item of the
             folder at its place (Dec 4 2026; its images when it is
             opened), and in the folder's container list (side panel). }
-          else if IsContainerName(SearchRec.Name) then
+          { The full path: a .tif is a container only with several
+            pages (Lab, Dec 23 2026; read once). }
+          else if IsContainerName(IncludeTrailingPathDelimiter(ANode.Path) + SearchRec.Name) then
           begin
             if FCollectImages then
               ANode.FImages.AddContainer(Prefix + SearchRec.Name, SearchRec.Size,

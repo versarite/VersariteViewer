@@ -251,7 +251,7 @@
         <UnitName Value="uMainForm"/>
       </Unit>
       <Unit>
-        <Filename Value="source\main\uMainForm.lfm"/>
+        <Filename Value="source\main\umainform.lfm"/>
         <IsPartOfProject Value="True"/>
         <ComponentName Value="Form1"/>
         <ResourceBaseClass Value="Form"/>

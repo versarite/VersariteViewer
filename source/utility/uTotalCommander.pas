@@ -95,6 +95,8 @@ type
     function PanelItems(out ALeft, ARight: string): Boolean; override;
     function Info: string; override;
     procedure Restart; override;
+    function FrontState: Integer; override;
+    function PlaceUnder(AWindow: THandle): Boolean; override;
   end;
 
 function FindTotalCommanderWindow: THandle;
@@ -193,6 +195,40 @@ end;
 function TTotalCommanderLink.WindowRect(out ARect: TRect): Boolean;
 begin
   Result := TotalCommanderWindowRect(FindTotalCommanderWindow, ARect);
+end;
+
+{ Dec 24 2026: directly under VV in the z-order (no focus taken). }
+function TTotalCommanderLink.PlaceUnder(AWindow: THandle): Boolean;
+{$IFDEF WINDOWS}
+var
+  Wnd: THandle;
+{$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  Wnd := FindTotalCommanderWindow;
+  Result := (Wnd <> 0) and (AWindow <> 0) and SetWindowPos(Wnd, AWindow, 0, 0, 0, 0,
+    SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE or SWP_NOOWNERZORDER);
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
+{ Dec 23 2026: its main window is the foreground window. }
+function TTotalCommanderLink.FrontState: Integer;
+{$IFDEF WINDOWS}
+var
+  Wnd: THandle;
+{$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  Wnd := FindTotalCommanderWindow;
+  if (Wnd <> 0) and (THandle(GetForegroundWindow) = Wnd) then
+    Result := 1
+  else
+    Result := 0;
+  {$ELSE}
+  Result := -1;
+  {$ENDIF}
 end;
 
 function TTotalCommanderLink.MoveToWork(const AFrom, ATo: TRect): Boolean;
